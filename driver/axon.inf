@@ -1,5 +1,5 @@
 ;
-; kinputfilt.inf - KMDF Keyboard & Mouse Class Upper Filter Driver
+; axon.inf - Axon KMDF Keyboard & Mouse Class Upper Filter Driver
 ;
 
 [Version]
@@ -7,7 +7,7 @@ Signature="$WINDOWS NT$"
 Class=Keyboard
 ClassGuid={4d36e96b-e325-11ce-bfc1-08002be10318}
 Provider=%ManufacturerName%
-CatalogFile=kinputfilt.cat
+CatalogFile=axon.cat
 DriverVer=01/01/2026,1.0.0.0
 PnpLockdown=1
 
@@ -18,32 +18,32 @@ DefaultDestDir = 12 ; %SystemRoot%\System32\drivers
 1 = %DiskName%,,,""
 
 [SourceDisksFiles]
-kinputfilt.sys = 1
+axon.sys = 1
 
 [DefaultInstall.NTamd64]
-CopyFiles = KInputFilt.CopyFiles
+CopyFiles = Axon.CopyFiles
 
 [DefaultInstall.NTamd64.Services]
-AddService = kinputfilt,,KInputFilt.Service
+AddService = axon,,Axon.Service
 
 [DefaultUninstall.NTamd64]
 LegacyUninstall = 1
-DelFiles = KInputFilt.CopyFiles
+DelFiles = Axon.CopyFiles
 
 [DefaultUninstall.NTamd64.Services]
-DelService = kinputfilt,0x200
+DelService = axon,0x200
 
-[KInputFilt.CopyFiles]
-kinputfilt.sys
+[Axon.CopyFiles]
+axon.sys
 
-[KInputFilt.Service]
+[Axon.Service]
 DisplayName    = %ServiceDesc%
 ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
 StartType      = 3 ; SERVICE_DEMAND_START
 ErrorControl   = 1 ; SERVICE_ERROR_NORMAL
-ServiceBinary  = %12%\kinputfilt.sys
+ServiceBinary  = %12%\axon.sys
 
 [Strings]
-ManufacturerName = "Local Driver Dev"
-DiskName         = "KInputFilt Installation Disk"
-ServiceDesc      = "KMDF Keyboard & Mouse Input Filter Driver"
+ManufacturerName = "Axon"
+DiskName         = "Axon Installation Disk"
+ServiceDesc      = "Axon Input Filter Driver"

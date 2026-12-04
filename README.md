@@ -1,24 +1,24 @@
-# kinputfilt — KMDF Keyboard & Mouse Input Filter Driver
+# Axon
 
-A minimal, modern **KMDF 1.15** keyboard and mouse class upper-filter driver for Windows 10/11 (x64) built from Microsoft's `kbfiltr`/`moufiltr` architecture, paired with a pure-stdlib Python `ctypes` client (`kinput.py`) exposing an Interception-compatible API and OpenCV/`dxcam` utilities (`utils.py`).
+A minimal, modern **KMDF 1.15** keyboard and mouse class upper-filter driver for Windows 10/11 (x64) built from Microsoft's `kbfiltr`/`moufiltr` architecture, paired with a pure-stdlib Python `ctypes` client (`axon.py`) and OpenCV/`dxcam` utilities (`utils.py`).
 
 ## Architecture
 
-`kinputfilt.sys` attaches as an upper filter directly below `kbdclass.sys` and `mouclass.sys` on both the Keyboard (`{4d36e96b-e325-11ce-bfc1-08002be10318}`) and Mouse (`{4d36e96f-e325-11ce-bfc1-08002be10318}`) device classes:
+`axon.sys` attaches as an upper filter directly below `kbdclass.sys` and `mouclass.sys` on both the Keyboard (`{4d36e96b-e325-11ce-bfc1-08002be10318}`) and Mouse (`{4d36e96f-e325-11ce-bfc1-08002be10318}`) device classes:
 
 ```text
 user-mode clients (win32k / apps)
         ▲
   kbdclass.sys / mouclass.sys          (Windows class drivers)
         ▲  ClassService callback
-  kinputfilt.sys                       (KMDF upper filter + \\.\KInputFilt)
+  axon.sys                             (KMDF upper filter + \\.\Axon)
         ▲  ClassService callback
   i8042prt.sys / kbdhid.sys / mouhid.sys
 ```
 
 Key design choices:
 - **Single binary for keyboards & mice:** Assigns slots `1..10` for keyboards and `11..20` for mice on `IOCTL_INTERNAL_KEYBOARD_CONNECT` / `IOCTL_INTERNAL_MOUSE_CONNECT`.
-- **Restricted control interface:** Exposes `\\.\KInputFilt` with `SDDL_DEVOBJ_SYS_ALL_ADM_ALL` (SYSTEM + Administrators only).
+- **Restricted control interface:** Exposes `\\.\Axon` with `SDDL_DEVOBJ_SYS_ALL_ADM_ALL` (SYSTEM + Administrators only).
 - **KMDF inverted-call reads:** Uses a manual `WDFQUEUE` (`PendingReadQueue`) + ring buffer for low-latency `wait`/`receive` with automatic cancellation on timeout or process exit.
 - **Safe `DISPATCH_LEVEL` injection:** Queues synthetic `KEYBOARD_INPUT_DATA` / `MOUSE_INPUT_DATA` packets into a spinlock-protected ring buffer and invokes the upper `ClassService` from a `WDFDPC`, guarded by `EX_RUNDOWN_REF` during PnP teardown.
 - **Lockout fail-safes:** Automatically clears all active filters and restores normal passthrough when the last client closes its handle, and falls back to passthrough if the stroke ring buffer fills up.
@@ -27,13 +27,13 @@ Key design choices:
 
 | Path | Description |
 | --- | --- |
-| `driver/kif_shared.h` | Shared IOCTL codes, filter bitmasks, and packed stroke structs |
+| `driver/axon_shared.h` | Shared IOCTL codes, filter bitmasks, and packed stroke structs |
 | `driver/driver.h`, `driver/driver.c` | KMDF 1.15 keyboard/mouse upper filter driver |
-| `driver/kinputfilt.inf` | Driver INF package definition |
+| `driver/axon.inf` | Driver INF package definition |
 | `driver/build.ps1` | Compiles (`cl.exe`/`link.exe`), stamps INF, runs `inf2cat`, and test-signs `.sys` & `.cat` |
 | `driver/install_vm.ps1` | Imports dev test cert, installs service, and registers `UpperFilters` in a test VM |
 | `driver/uninstall_vm.ps1` | Removes `UpperFilters` entries and deletes the service |
-| `kinput.py` | Python `ctypes` client with Interception-compatible low-level & high-level API |
+| `axon.py` | Python `ctypes` client exposing low-level & high-level input APIs |
 | `utils.py` | `dxcam` frame capture, OpenCV template/pixel matching, and smooth/Bezier cursor movement |
 | `test.py`, `matching_perf.py` | Template-matching vs. direct pixel-comparison benchmarks |
 | `dump_events.py` | `pyWinhook` listener to inspect `LLKHF_INJECTED` / `LLMHF_INJECTED` on low-level hooks |
@@ -50,10 +50,10 @@ powershell -ExecutionPolicy Bypass -File driver\build.ps1
 ```
 
 Outputs are written to `driver\build\Release\x64\`:
-- `kinputfilt.sys` (test-signed)
-- `kinputfilt.cat` (test-signed)
-- `kinputfilt.inf`
-- `kinputfilt-test.cer`
+- `axon.sys` (test-signed)
+- `axon.cat` (test-signed)
+- `axon.inf`
+- `axon-test.cer`
 
 ## Installing in a Test VM
 
@@ -72,20 +72,20 @@ Outputs are written to `driver\build\Release\x64\`:
    powershell -ExecutionPolicy Bypass -File uninstall_vm.ps1 -Reboot
    ```
 
-## Python Usage (`kinput.py`)
+## Python Usage (`axon.py`)
 
 Run from an **Administrator** prompt (required by the control device SDDL):
 
-### Low-level Interception-style API (intercept, inspect, remap, forward)
+### Low-level API (intercept, inspect, remap, forward)
 ```python
-import kinput
+import axon
 
-with kinput.Context() as ctx:
+with axon.Context() as ctx:
     print("Driver version:", ctx.version())
     print("Devices:", ctx.list_devices())
 
     # Intercept all keyboard events
-    ctx.set_filter(kinput.is_keyboard, kinput.FilterKeyState.ALL)
+    ctx.set_filter(axon.is_keyboard, axon.FilterKeyState.ALL)
 
     while True:
         device = ctx.wait(timeout_ms=5000)
@@ -103,10 +103,10 @@ with kinput.Context() as ctx:
 
 ### High-level helpers
 ```python
-import kinput
+import axon
 from utils import smooth_move_to, organic_move_to
 
-with kinput.Context() as ctx:
+with axon.Context() as ctx:
     ctx.auto_capture_devices()
     ctx.press(0x30)                      # Press & release 'B'
     ctx.move_relative(50, 25)            # Relative mouse delta

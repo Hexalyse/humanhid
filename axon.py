@@ -1,4 +1,4 @@
-"""Python ctypes client for the kinputfilt KMDF keyboard/mouse filter driver.
+"""Python ctypes client for the Axon KMDF keyboard/mouse filter driver.
 
 Exposes an Interception-compatible low-level API (Context, set_filter, wait,
 receive, send, get_hardware_id) plus high-level input helpers.
@@ -13,15 +13,15 @@ from enum import IntFlag
 import time
 from typing import Callable, Optional, Sequence, Tuple, Union
 
-KIF_WIN32_PATH = r"\\.\KInputFilt"
+AXON_WIN32_PATH = r"\\.\Axon"
 
-KIF_MAX_KEYBOARDS = 10
-KIF_MAX_MICE = 10
-KIF_MAX_DEVICES = KIF_MAX_KEYBOARDS + KIF_MAX_MICE
+AXON_MAX_KEYBOARDS = 10
+AXON_MAX_MICE = 10
+AXON_MAX_DEVICES = AXON_MAX_KEYBOARDS + AXON_MAX_MICE
 
-KIF_DEVICE_KIND_NONE = 0
-KIF_DEVICE_KIND_KEYBOARD = 1
-KIF_DEVICE_KIND_MOUSE = 2
+AXON_DEVICE_KIND_NONE = 0
+AXON_DEVICE_KIND_KEYBOARD = 1
+AXON_DEVICE_KIND_MOUSE = 2
 
 # Windows Win32 constants
 _GENERIC_READ = 0x80000000
@@ -35,7 +35,6 @@ _ERROR_IO_PENDING = 997
 _ERROR_OPERATION_ABORTED = 995
 _WAIT_OBJECT_0 = 0x00000000
 _WAIT_TIMEOUT = 0x00000102
-_INFINITE = 0xFFFFFFFF
 
 _SM_CXSCREEN = 0
 _SM_CYSCREEN = 1
@@ -45,15 +44,15 @@ def _ctl_code(device_type: int, function: int, method: int = 0, access: int = 0)
     return (device_type << 16) | (access << 14) | (function << 2) | method
 
 
-_FILE_DEVICE_KIF = 0x8000
-IOCTL_KIF_GET_VERSION = _ctl_code(_FILE_DEVICE_KIF, 0x800)
-IOCTL_KIF_LIST_DEVICES = _ctl_code(_FILE_DEVICE_KIF, 0x801)
-IOCTL_KIF_SET_FILTER = _ctl_code(_FILE_DEVICE_KIF, 0x802)
-IOCTL_KIF_GET_FILTER = _ctl_code(_FILE_DEVICE_KIF, 0x803)
-IOCTL_KIF_GET_HARDWARE_ID = _ctl_code(_FILE_DEVICE_KIF, 0x804)
-IOCTL_KIF_WAIT_RECEIVE = _ctl_code(_FILE_DEVICE_KIF, 0x805)
-IOCTL_KIF_SEND = _ctl_code(_FILE_DEVICE_KIF, 0x806)
-IOCTL_KIF_RESET_FILTERS = _ctl_code(_FILE_DEVICE_KIF, 0x807)
+_FILE_DEVICE_AXON = 0x8000
+IOCTL_AXON_GET_VERSION = _ctl_code(_FILE_DEVICE_AXON, 0x800)
+IOCTL_AXON_LIST_DEVICES = _ctl_code(_FILE_DEVICE_AXON, 0x801)
+IOCTL_AXON_SET_FILTER = _ctl_code(_FILE_DEVICE_AXON, 0x802)
+IOCTL_AXON_GET_FILTER = _ctl_code(_FILE_DEVICE_AXON, 0x803)
+IOCTL_AXON_GET_HARDWARE_ID = _ctl_code(_FILE_DEVICE_AXON, 0x804)
+IOCTL_AXON_WAIT_RECEIVE = _ctl_code(_FILE_DEVICE_AXON, 0x805)
+IOCTL_AXON_SEND = _ctl_code(_FILE_DEVICE_AXON, 0x806)
+IOCTL_AXON_RESET_FILTERS = _ctl_code(_FILE_DEVICE_AXON, 0x807)
 
 
 class KeyState(IntFlag):
@@ -122,15 +121,15 @@ class MouseFlag(IntFlag):
 
 
 def is_keyboard(device: int) -> bool:
-    return 1 <= device <= KIF_MAX_KEYBOARDS
+    return 1 <= device <= AXON_MAX_KEYBOARDS
 
 
 def is_mouse(device: int) -> bool:
-    return KIF_MAX_KEYBOARDS < device <= KIF_MAX_DEVICES
+    return AXON_MAX_KEYBOARDS < device <= AXON_MAX_DEVICES
 
 
 def is_invalid(device: int) -> bool:
-    return not (1 <= device <= KIF_MAX_DEVICES)
+    return not (1 <= device <= AXON_MAX_DEVICES)
 
 
 @dataclass
@@ -153,7 +152,7 @@ class MouseStroke:
 Stroke = Union[KeyStroke, MouseStroke]
 
 
-# Packed C structs matching driver/kif_shared.h
+# Packed C structs matching driver/axon_shared.h
 class _VersionInfo(ctypes.Structure):
     _pack_ = 1
     _fields_ = [
@@ -306,9 +305,9 @@ def mouse_position() -> Tuple[int, int]:
 
 
 class Context:
-    """Handle to the KInputFilt kernel driver (Interception-style context)."""
+    """Handle to the Axon kernel driver."""
 
-    def __init__(self, device_path: str = KIF_WIN32_PATH):
+    def __init__(self, device_path: str = AXON_WIN32_PATH):
         handle = _kernel32.CreateFileW(
             device_path,
             _GENERIC_READ | _GENERIC_WRITE,
@@ -322,7 +321,7 @@ class Context:
             err = ctypes.get_last_error()
             raise OSError(
                 err,
-                f"Failed to open {device_path} (is kinputfilt installed and running as Administrator?)",
+                f"Failed to open {device_path} (is axon installed and running as Administrator?)",
             )
         self._handle = handle
         self._pending: Optional[Tuple[int, Stroke]] = None
@@ -421,16 +420,16 @@ class Context:
 
     def version(self) -> Tuple[int, int, int, int]:
         out = _VersionInfo()
-        self._ioctl(IOCTL_KIF_GET_VERSION, out_buf=out)
+        self._ioctl(IOCTL_AXON_GET_VERSION, out_buf=out)
         major = (out.Version >> 16) & 0xFFFF
         minor = out.Version & 0xFFFF
         return major, minor, int(out.MaxKeyboards), int(out.MaxMice)
 
     def list_devices(self) -> dict:
         out = _DeviceList()
-        self._ioctl(IOCTL_KIF_LIST_DEVICES, out_buf=out)
-        keyboards = [i + 1 for i in range(KIF_MAX_KEYBOARDS) if (out.KeyboardMask & (1 << i))]
-        mice = [KIF_MAX_KEYBOARDS + i + 1 for i in range(KIF_MAX_MICE) if (out.MouseMask & (1 << i))]
+        self._ioctl(IOCTL_AXON_LIST_DEVICES, out_buf=out)
+        keyboards = [i + 1 for i in range(AXON_MAX_KEYBOARDS) if (out.KeyboardMask & (1 << i))]
+        mice = [AXON_MAX_KEYBOARDS + i + 1 for i in range(AXON_MAX_MICE) if (out.MouseMask & (1 << i))]
         return {"keyboards": keyboards, "mice": mice}
 
     def auto_capture_devices(self, keyboard: bool = True, mouse: bool = True) -> dict:
@@ -449,26 +448,26 @@ class Context:
         if isinstance(predicate_or_device, int):
             targets = [predicate_or_device]
         else:
-            targets = [d for d in range(1, KIF_MAX_DEVICES + 1) if predicate_or_device(d)]
+            targets = [d for d in range(1, AXON_MAX_DEVICES + 1) if predicate_or_device(d)]
 
         for dev in targets:
             req = _FilterRequest(DeviceId=dev, FilterMask=int(filter_mask), Reserved=0)
-            self._ioctl(IOCTL_KIF_SET_FILTER, in_buf=req)
+            self._ioctl(IOCTL_AXON_SET_FILTER, in_buf=req)
 
     def get_filter(self, device: int) -> int:
         req = _FilterRequest(DeviceId=device, FilterMask=0, Reserved=0)
         out = _FilterRequest()
-        self._ioctl(IOCTL_KIF_GET_FILTER, in_buf=req, out_buf=out)
+        self._ioctl(IOCTL_AXON_GET_FILTER, in_buf=req, out_buf=out)
         return int(out.FilterMask)
 
     def reset_filters(self) -> None:
-        self._ioctl(IOCTL_KIF_RESET_FILTERS)
+        self._ioctl(IOCTL_AXON_RESET_FILTERS)
         self._pending = None
 
     def get_hardware_id(self, device: int) -> str:
         req = _HwidRequest(DeviceId=device)
         out = ctypes.create_unicode_buffer(256)
-        nbytes, _ = self._ioctl(IOCTL_KIF_GET_HARDWARE_ID, in_buf=req, out_buf=out)
+        nbytes, _ = self._ioctl(IOCTL_AXON_GET_HARDWARE_ID, in_buf=req, out_buf=out)
         if nbytes == 0:
             return ""
         raw = bytes(out)[:nbytes].decode("utf-16-le", errors="ignore")
@@ -477,13 +476,13 @@ class Context:
     def wait_receive(self, timeout_ms: Optional[int] = None) -> Optional[Tuple[int, Stroke]]:
         out = _StrokePacketC()
         nbytes, timed_out = self._ioctl(
-            IOCTL_KIF_WAIT_RECEIVE, out_buf=out, timeout_ms=timeout_ms
+            IOCTL_AXON_WAIT_RECEIVE, out_buf=out, timeout_ms=timeout_ms
         )
         if timed_out or nbytes < ctypes.sizeof(_StrokePacketC):
             return None
 
         dev_id = int(out.DeviceId)
-        if out.Kind == KIF_DEVICE_KIND_KEYBOARD:
+        if out.Kind == AXON_DEVICE_KIND_KEYBOARD:
             stroke: Stroke = KeyStroke(
                 code=int(out.Data.Key.Code),
                 state=KeyState(out.Data.Key.State),
@@ -501,7 +500,7 @@ class Context:
         return dev_id, stroke
 
     def wait(self, timeout_ms: Optional[int] = None) -> int:
-        """Interception-compatible wait(): returns device ID (or 0 on timeout)."""
+        """Returns the device ID with a pending stroke, or 0 on timeout."""
         if self._pending is not None:
             return self._pending[0]
         res = self.wait_receive(timeout_ms=timeout_ms)
@@ -511,7 +510,7 @@ class Context:
         return res[0]
 
     def receive(self, device: int) -> Optional[Stroke]:
-        """Interception-compatible receive(device): returns the pending stroke."""
+        """Returns the pending stroke for device, or None."""
         if self._pending is not None and self._pending[0] == device:
             _, stroke = self._pending
             self._pending = None
@@ -529,12 +528,12 @@ class Context:
             pkt = _StrokePacketC()
             pkt.DeviceId = device
             if isinstance(s, KeyStroke):
-                pkt.Kind = KIF_DEVICE_KIND_KEYBOARD
+                pkt.Kind = AXON_DEVICE_KIND_KEYBOARD
                 pkt.Data.Key.Code = int(s.code)
                 pkt.Data.Key.State = int(s.state)
                 pkt.Data.Key.Information = int(s.information)
             elif isinstance(s, MouseStroke):
-                pkt.Kind = KIF_DEVICE_KIND_MOUSE
+                pkt.Kind = AXON_DEVICE_KIND_MOUSE
                 pkt.Data.Mouse.State = int(s.state)
                 pkt.Data.Mouse.Flags = int(s.flags)
                 pkt.Data.Mouse.Rolling = int(s.rolling)
@@ -544,7 +543,7 @@ class Context:
                 pkt.Data.Mouse.Information = int(s.information)
             else:
                 raise TypeError(f"Unsupported stroke type: {type(s)!r}")
-            self._ioctl(IOCTL_KIF_SEND, in_buf=pkt)
+            self._ioctl(IOCTL_AXON_SEND, in_buf=pkt)
             sent += 1
         return sent
 
@@ -556,7 +555,7 @@ class Context:
             self.auto_capture_devices(keyboard=True, mouse=False)
             dev = self.keyboard_device
         if dev is None:
-            raise RuntimeError("No keyboard device attached to kinputfilt.")
+            raise RuntimeError("No keyboard device attached to axon.")
         return dev
 
     def _resolve_mouse(self, device: Optional[int]) -> int:
@@ -565,7 +564,7 @@ class Context:
             self.auto_capture_devices(keyboard=False, mouse=True)
             dev = self.mouse_device
         if dev is None:
-            raise RuntimeError("No mouse device attached to kinputfilt.")
+            raise RuntimeError("No mouse device attached to axon.")
         return dev
 
     def key_down(self, scancode: int, extended: bool = False, device: Optional[int] = None) -> None:

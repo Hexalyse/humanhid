@@ -2,26 +2,26 @@
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(INIT, DriverEntry)
-#pragma alloc_text(PAGE, KifEvtDeviceAdd)
-#pragma alloc_text(PAGE, KifEvtDriverUnload)
-#pragma alloc_text(PAGE, KifEvtSelfManagedIoCleanup)
+#pragma alloc_text(PAGE, AxonEvtDeviceAdd)
+#pragma alloc_text(PAGE, AxonEvtDriverUnload)
+#pragma alloc_text(PAGE, AxonEvtSelfManagedIoCleanup)
 #endif
 
 // Global driver state
 static WDFDRIVER g_Driver = NULL;
 static WDFWAITLOCK g_ControlInitLock = NULL;
 static WDFSPINLOCK g_TableLock = NULL;
-static PKIF_FILTER_CONTEXT g_Slots[KIF_MAX_DEVICES] = { 0 };
-static KIF_CONTROL_STATE g_Control = { 0 };
+static PAXON_FILTER_CONTEXT g_Slots[AXON_MAX_DEVICES] = { 0 };
+static AXON_CONTROL_STATE g_Control = { 0 };
 
 // Forward declarations for helpers
-static NTSTATUS KifEnsureControlDevice(_In_ WDFDRIVER Driver);
-static VOID KifDestroyControlDeviceIfUnused(VOID);
-static VOID KifTeardownFilterSlot(_In_ PKIF_FILTER_CONTEXT Ctx);
-static BOOLEAN KifPacketMatchesKeyboardFilter(_In_ USHORT FilterMask, _In_ const KEYBOARD_INPUT_DATA* Data);
-static BOOLEAN KifPacketMatchesMouseFilter(_In_ USHORT FilterMask, _In_ const MOUSE_INPUT_DATA* Data);
-static BOOLEAN KifDispatchInterceptedStroke(_In_ const KIF_STROKE_PACKET* Packet);
-static ULONG KifAssignDeviceSlot(_In_ PKIF_FILTER_CONTEXT Ctx, _In_ ULONG Kind);
+static NTSTATUS AxonEnsureControlDevice(_In_ WDFDRIVER Driver);
+static VOID AxonDestroyControlDeviceIfUnused(VOID);
+static VOID AxonTeardownFilterSlot(_In_ PAXON_FILTER_CONTEXT Ctx);
+static BOOLEAN AxonPacketMatchesKeyboardFilter(_In_ USHORT FilterMask, _In_ const KEYBOARD_INPUT_DATA* Data);
+static BOOLEAN AxonPacketMatchesMouseFilter(_In_ USHORT FilterMask, _In_ const MOUSE_INPUT_DATA* Data);
+static BOOLEAN AxonDispatchInterceptedStroke(_In_ const AXON_STROKE_PACKET* Packet);
+static ULONG AxonAssignDeviceSlot(_In_ PAXON_FILTER_CONTEXT Ctx, _In_ ULONG Kind);
 
 NTSTATUS
 DriverEntry(
@@ -33,8 +33,8 @@ DriverEntry(
     WDF_DRIVER_CONFIG config;
     WDF_OBJECT_ATTRIBUTES attributes;
 
-    WDF_DRIVER_CONFIG_INIT(&config, KifEvtDeviceAdd);
-    config.EvtDriverUnload = KifEvtDriverUnload;
+    WDF_DRIVER_CONFIG_INIT(&config, AxonEvtDeviceAdd);
+    config.EvtDriverUnload = AxonEvtDriverUnload;
 
     status = WdfDriverCreate(
         DriverObject,
@@ -44,7 +44,7 @@ DriverEntry(
         &g_Driver
     );
     if (!NT_SUCCESS(status)) {
-        KdPrint(("KInputFilt: WdfDriverCreate failed 0x%08X\n", status));
+        KdPrint(("Axon: WdfDriverCreate failed 0x%08X\n", status));
         return status;
     }
 
@@ -66,25 +66,25 @@ DriverEntry(
         return status;
     }
 
-    KdPrint(("KInputFilt: DriverEntry succeeded (v%u.%u)\n",
-        (KIF_DRIVER_VERSION >> 16) & 0xFFFF,
-        KIF_DRIVER_VERSION & 0xFFFF));
+    KdPrint(("Axon: DriverEntry succeeded (v%u.%u)\n",
+        (AXON_DRIVER_VERSION >> 16) & 0xFFFF,
+        AXON_DRIVER_VERSION & 0xFFFF));
 
     return STATUS_SUCCESS;
 }
 
 VOID
-KifEvtDriverUnload(
+AxonEvtDriverUnload(
     _In_ WDFDRIVER Driver
 )
 {
     UNREFERENCED_PARAMETER(Driver);
     PAGED_CODE();
-    KdPrint(("KInputFilt: Driver unloaded\n"));
+    KdPrint(("Axon: Driver unloaded\n"));
 }
 
 static NTSTATUS
-KifEnsureControlDevice(
+AxonEnsureControlDevice(
     _In_ WDFDRIVER Driver
 )
 {
@@ -94,8 +94,8 @@ KifEnsureControlDevice(
     WDF_FILEOBJECT_CONFIG fileConfig;
     WDF_IO_QUEUE_CONFIG queueConfig;
     WDF_IO_QUEUE_CONFIG pendingQueueConfig;
-    DECLARE_CONST_UNICODE_STRING(ntName, KIF_NT_DEVICE_NAME);
-    DECLARE_CONST_UNICODE_STRING(dosName, KIF_DOS_DEVICE_NAME);
+    DECLARE_CONST_UNICODE_STRING(ntName, AXON_NT_DEVICE_NAME);
+    DECLARE_CONST_UNICODE_STRING(dosName, AXON_DOS_DEVICE_NAME);
 
     WdfWaitLockAcquire(g_ControlInitLock, NULL);
 
@@ -112,7 +112,7 @@ KifEnsureControlDevice(
         goto Fail;
     }
 
-    WdfDeviceInitSetDeviceType(deviceInit, FILE_DEVICE_KIF);
+    WdfDeviceInitSetDeviceType(deviceInit, FILE_DEVICE_AXON);
     WdfDeviceInitSetIoType(deviceInit, WdfDeviceIoBuffered);
 
     status = WdfDeviceInitAssignName(deviceInit, &ntName);
@@ -122,8 +122,8 @@ KifEnsureControlDevice(
 
     WDF_FILEOBJECT_CONFIG_INIT(
         &fileConfig,
-        KifEvtControlFileCreate,
-        KifEvtControlFileClose,
+        AxonEvtControlFileCreate,
+        AxonEvtControlFileClose,
         WDF_NO_EVENT_CALLBACK
     );
     WdfDeviceInitSetFileObjectConfig(deviceInit, &fileConfig, WDF_NO_OBJECT_ATTRIBUTES);
@@ -142,7 +142,7 @@ KifEnsureControlDevice(
 
     // Parallel default queue for control IOCTLs
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queueConfig, WdfIoQueueDispatchParallel);
-    queueConfig.EvtIoDeviceControl = KifEvtControlDeviceControl;
+    queueConfig.EvtIoDeviceControl = AxonEvtControlDeviceControl;
 
     status = WdfIoQueueCreate(
         controlDevice,
@@ -176,7 +176,7 @@ KifEnsureControlDevice(
     g_Control.ControlDevice = controlDevice;
 
     WdfWaitLockRelease(g_ControlInitLock);
-    KdPrint(("KInputFilt: Control device created\n"));
+    KdPrint(("Axon: Control device created\n"));
     return STATUS_SUCCESS;
 
 Fail:
@@ -185,12 +185,12 @@ Fail:
     }
     g_Control.AttachedFilters--;
     WdfWaitLockRelease(g_ControlInitLock);
-    KdPrint(("KInputFilt: Control device creation failed 0x%08X\n", status));
+    KdPrint(("Axon: Control device creation failed 0x%08X\n", status));
     return status;
 }
 
 static VOID
-KifDestroyControlDeviceIfUnused(
+AxonDestroyControlDeviceIfUnused(
     VOID
 )
 {
@@ -209,14 +209,14 @@ KifDestroyControlDeviceIfUnused(
 
     if (toDelete != NULL) {
         WdfObjectDelete(toDelete);
-        KdPrint(("KInputFilt: Control device deleted\n"));
+        KdPrint(("Axon: Control device deleted\n"));
     }
 }
 
 static VOID
-KifCacheHardwareId(
+AxonCacheHardwareId(
     _In_ WDFDEVICE Device,
-    _Inout_ PKIF_FILTER_CONTEXT Ctx
+    _Inout_ PAXON_FILTER_CONTEXT Ctx
 )
 {
     NTSTATUS status;
@@ -235,13 +235,12 @@ KifCacheHardwareId(
     if (NT_SUCCESS(status) && requiredBytes > 0) {
         Ctx->HardwareIdBytes = requiredBytes;
     } else if (status == STATUS_BUFFER_TOO_SMALL) {
-        // Store truncated prefix safely
         Ctx->HardwareIdBytes = sizeof(Ctx->HardwareId) - sizeof(WCHAR);
     }
 }
 
 NTSTATUS
-KifEvtDeviceAdd(
+AxonEvtDeviceAdd(
     _In_ WDFDRIVER Driver,
     _Inout_ PWDFDEVICE_INIT DeviceInit
 )
@@ -254,7 +253,7 @@ KifEvtDeviceAdd(
     WDF_OBJECT_ATTRIBUTES lockAttributes;
     WDF_DPC_CONFIG dpcConfig;
     WDF_OBJECT_ATTRIBUTES dpcAttributes;
-    PKIF_FILTER_CONTEXT ctx;
+    PAXON_FILTER_CONTEXT ctx;
 
     PAGED_CODE();
 
@@ -262,19 +261,19 @@ KifEvtDeviceAdd(
     WdfFdoInitSetFilter(DeviceInit);
 
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnpCallbacks);
-    pnpCallbacks.EvtDeviceSelfManagedIoCleanup = KifEvtSelfManagedIoCleanup;
+    pnpCallbacks.EvtDeviceSelfManagedIoCleanup = AxonEvtSelfManagedIoCleanup;
     WdfDeviceInitSetPnpPowerEventCallbacks(DeviceInit, &pnpCallbacks);
 
-    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&deviceAttributes, KIF_FILTER_CONTEXT);
-    deviceAttributes.EvtCleanupCallback = KifEvtFilterCleanup;
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&deviceAttributes, AXON_FILTER_CONTEXT);
+    deviceAttributes.EvtCleanupCallback = AxonEvtFilterCleanup;
 
     status = WdfDeviceCreate(&DeviceInit, &deviceAttributes, &device);
     if (!NT_SUCCESS(status)) {
-        KdPrint(("KInputFilt: WdfDeviceCreate failed 0x%08X\n", status));
+        KdPrint(("Axon: WdfDeviceCreate failed 0x%08X\n", status));
         return status;
     }
 
-    ctx = KifGetFilterContext(device);
+    ctx = AxonGetFilterContext(device);
     RtlZeroMemory(ctx, sizeof(*ctx));
     ctx->Device = device;
     ExInitializeRundownProtection(&ctx->Rundown);
@@ -286,7 +285,7 @@ KifEvtDeviceAdd(
         return status;
     }
 
-    WDF_DPC_CONFIG_INIT(&dpcConfig, KifEvtInjectDpc);
+    WDF_DPC_CONFIG_INIT(&dpcConfig, AxonEvtInjectDpc);
     dpcConfig.AutomaticSerialization = FALSE;
     WDF_OBJECT_ATTRIBUTES_INIT(&dpcAttributes);
     dpcAttributes.ParentObject = device;
@@ -295,11 +294,11 @@ KifEvtDeviceAdd(
         return status;
     }
 
-    KifCacheHardwareId(device, ctx);
+    AxonCacheHardwareId(device, ctx);
 
     // Default queue intercepts InternalDeviceControl (CONNECT_DATA)
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&ioQueueConfig, WdfIoQueueDispatchParallel);
-    ioQueueConfig.EvtIoInternalDeviceControl = KifEvtInternalDeviceControl;
+    ioQueueConfig.EvtIoInternalDeviceControl = AxonEvtInternalDeviceControl;
 
     status = WdfIoQueueCreate(
         device,
@@ -308,11 +307,11 @@ KifEvtDeviceAdd(
         WDF_NO_HANDLE
     );
     if (!NT_SUCCESS(status)) {
-        KdPrint(("KInputFilt: WdfIoQueueCreate failed 0x%08X\n", status));
+        KdPrint(("Axon: WdfIoQueueCreate failed 0x%08X\n", status));
         return status;
     }
 
-    status = KifEnsureControlDevice(Driver);
+    status = AxonEnsureControlDevice(Driver);
     if (!NT_SUCCESS(status)) {
         return status;
     }
@@ -322,8 +321,8 @@ KifEvtDeviceAdd(
 }
 
 static VOID
-KifTeardownFilterSlot(
-    _In_ PKIF_FILTER_CONTEXT Ctx
+AxonTeardownFilterSlot(
+    _In_ PAXON_FILTER_CONTEXT Ctx
 )
 {
     ULONG deviceId = 0;
@@ -340,7 +339,7 @@ KifTeardownFilterSlot(
 
     WdfSpinLockAcquire(g_TableLock);
     deviceId = Ctx->DeviceId;
-    if (deviceId >= 1 && deviceId <= KIF_MAX_DEVICES) {
+    if (deviceId >= 1 && deviceId <= AXON_MAX_DEVICES) {
         if (g_Slots[deviceId - 1] == Ctx) {
             g_Slots[deviceId - 1] = NULL;
         }
@@ -348,7 +347,7 @@ KifTeardownFilterSlot(
     }
     WdfSpinLockRelease(g_TableLock);
 
-    // Wait for any in-flight IOCTL_KIF_SEND referencing this slot
+    // Wait for any in-flight IOCTL_AXON_SEND referencing this slot
     if (deviceId != 0) {
         ExWaitForRundownProtectionRelease(&Ctx->Rundown);
     }
@@ -360,31 +359,31 @@ KifTeardownFilterSlot(
 }
 
 VOID
-KifEvtSelfManagedIoCleanup(
+AxonEvtSelfManagedIoCleanup(
     _In_ WDFDEVICE Device
 )
 {
     PAGED_CODE();
-    KifTeardownFilterSlot(KifGetFilterContext(Device));
+    AxonTeardownFilterSlot(AxonGetFilterContext(Device));
 }
 
 VOID
-KifEvtFilterCleanup(
+AxonEvtFilterCleanup(
     _In_ WDFOBJECT Object
 )
 {
     WDFDEVICE device = (WDFDEVICE)Object;
-    PKIF_FILTER_CONTEXT ctx = KifGetFilterContext(device);
-    KifTeardownFilterSlot(ctx);
+    PAXON_FILTER_CONTEXT ctx = AxonGetFilterContext(device);
+    AxonTeardownFilterSlot(ctx);
     if (ctx->CountedControlRef) {
         ctx->CountedControlRef = FALSE;
-        KifDestroyControlDeviceIfUnused();
+        AxonDestroyControlDeviceIfUnused();
     }
 }
 
 static ULONG
-KifAssignDeviceSlot(
-    _In_ PKIF_FILTER_CONTEXT Ctx,
+AxonAssignDeviceSlot(
+    _In_ PAXON_FILTER_CONTEXT Ctx,
     _In_ ULONG Kind
 )
 {
@@ -392,12 +391,12 @@ KifAssignDeviceSlot(
     ULONG endIdx;
     ULONG assigned = 0;
 
-    if (Kind == KIF_DEVICE_KIND_KEYBOARD) {
+    if (Kind == AXON_DEVICE_KIND_KEYBOARD) {
         startIdx = 0;
-        endIdx = KIF_MAX_KEYBOARDS;
-    } else if (Kind == KIF_DEVICE_KIND_MOUSE) {
-        startIdx = KIF_MAX_KEYBOARDS;
-        endIdx = KIF_MAX_DEVICES;
+        endIdx = AXON_MAX_KEYBOARDS;
+    } else if (Kind == AXON_DEVICE_KIND_MOUSE) {
+        startIdx = AXON_MAX_KEYBOARDS;
+        endIdx = AXON_MAX_DEVICES;
     } else {
         return 0;
     }
@@ -425,7 +424,7 @@ KifAssignDeviceSlot(
 }
 
 VOID
-KifEvtInternalDeviceControl(
+AxonEvtInternalDeviceControl(
     _In_ WDFQUEUE Queue,
     _In_ WDFREQUEST Request,
     _In_ size_t OutputBufferLength,
@@ -435,7 +434,7 @@ KifEvtInternalDeviceControl(
 {
     NTSTATUS status = STATUS_SUCCESS;
     WDFDEVICE device = WdfIoQueueGetDevice(Queue);
-    PKIF_FILTER_CONTEXT ctx = KifGetFilterContext(device);
+    PAXON_FILTER_CONTEXT ctx = AxonGetFilterContext(device);
     PCONNECT_DATA connectData = NULL;
     size_t length = 0;
     WDF_REQUEST_SEND_OPTIONS options;
@@ -463,12 +462,12 @@ KifEvtInternalDeviceControl(
 
         ctx->UpperConnectData = *connectData;
         connectData->ClassDeviceObject = WdfDeviceWdmGetDeviceObject(device);
-        connectData->ClassService = (PVOID)(ULONG_PTR)KifKbdServiceCallback;
+        connectData->ClassService = (PVOID)(ULONG_PTR)AxonKbdServiceCallback;
 
         {
-            ULONG slot = KifAssignDeviceSlot(ctx, KIF_DEVICE_KIND_KEYBOARD);
+            ULONG slot = AxonAssignDeviceSlot(ctx, AXON_DEVICE_KIND_KEYBOARD);
             UNREFERENCED_PARAMETER(slot);
-            KdPrint(("KInputFilt: Hooked keyboard slot %lu\n", slot));
+            KdPrint(("Axon: Hooked keyboard slot %lu\n", slot));
         }
         break;
 
@@ -491,18 +490,18 @@ KifEvtInternalDeviceControl(
 
         ctx->UpperConnectData = *connectData;
         connectData->ClassDeviceObject = WdfDeviceWdmGetDeviceObject(device);
-        connectData->ClassService = (PVOID)(ULONG_PTR)KifMouServiceCallback;
+        connectData->ClassService = (PVOID)(ULONG_PTR)AxonMouServiceCallback;
 
         {
-            ULONG slot = KifAssignDeviceSlot(ctx, KIF_DEVICE_KIND_MOUSE);
+            ULONG slot = AxonAssignDeviceSlot(ctx, AXON_DEVICE_KIND_MOUSE);
             UNREFERENCED_PARAMETER(slot);
-            KdPrint(("KInputFilt: Hooked mouse slot %lu\n", slot));
+            KdPrint(("Axon: Hooked mouse slot %lu\n", slot));
         }
         break;
 
     case IOCTL_INTERNAL_KEYBOARD_DISCONNECT:
     case IOCTL_INTERNAL_MOUSE_DISCONNECT:
-        KifTeardownFilterSlot(ctx);
+        AxonTeardownFilterSlot(ctx);
         break;
 
     default:
@@ -519,73 +518,73 @@ KifEvtInternalDeviceControl(
 }
 
 static BOOLEAN
-KifPacketMatchesKeyboardFilter(
+AxonPacketMatchesKeyboardFilter(
     _In_ USHORT FilterMask,
     _In_ const KEYBOARD_INPUT_DATA* Data
 )
 {
     USHORT bits = 0;
 
-    if (FilterMask == KIF_FILTER_KEY_NONE) {
+    if (FilterMask == AXON_FILTER_KEY_NONE) {
         return FALSE;
     }
-    if (FilterMask == KIF_FILTER_KEY_ALL) {
+    if (FilterMask == AXON_FILTER_KEY_ALL) {
         return TRUE;
     }
 
     if (Data->Flags & KEY_BREAK) {
-        bits |= KIF_FILTER_KEY_UP;
+        bits |= AXON_FILTER_KEY_UP;
     } else {
-        bits |= KIF_FILTER_KEY_DOWN;
+        bits |= AXON_FILTER_KEY_DOWN;
     }
     if (Data->Flags & KEY_E0) {
-        bits |= KIF_FILTER_KEY_E0;
+        bits |= AXON_FILTER_KEY_E0;
     }
     if (Data->Flags & KEY_E1) {
-        bits |= KIF_FILTER_KEY_E1;
+        bits |= AXON_FILTER_KEY_E1;
     }
     if (Data->Flags & KEY_TERMSRV_SET_LED) {
-        bits |= KIF_FILTER_KEY_TERMSRV_SET_LED;
+        bits |= AXON_FILTER_KEY_TERMSRV_SET_LED;
     }
     if (Data->Flags & KEY_TERMSRV_SHADOW) {
-        bits |= KIF_FILTER_KEY_TERMSRV_SHADOW;
+        bits |= AXON_FILTER_KEY_TERMSRV_SHADOW;
     }
     if (Data->Flags & KEY_TERMSRV_VKPACKET) {
-        bits |= KIF_FILTER_KEY_TERMSRV_VKPACKET;
+        bits |= AXON_FILTER_KEY_TERMSRV_VKPACKET;
     }
 
     return (FilterMask & bits) != 0;
 }
 
 static BOOLEAN
-KifPacketMatchesMouseFilter(
+AxonPacketMatchesMouseFilter(
     _In_ USHORT FilterMask,
     _In_ const MOUSE_INPUT_DATA* Data
 )
 {
     USHORT bits = 0;
 
-    if (FilterMask == KIF_FILTER_MOUSE_NONE) {
+    if (FilterMask == AXON_FILTER_MOUSE_NONE) {
         return FALSE;
     }
-    if (FilterMask == KIF_FILTER_MOUSE_ALL) {
+    if (FilterMask == AXON_FILTER_MOUSE_ALL) {
         return TRUE;
     }
 
     bits |= (Data->ButtonFlags & 0x0FFF);
     if (Data->LastX != 0 || Data->LastY != 0 || (Data->Flags & MOUSE_MOVE_ABSOLUTE)) {
-        bits |= KIF_FILTER_MOUSE_MOVE;
+        bits |= AXON_FILTER_MOUSE_MOVE;
     }
 
     return (FilterMask & bits) != 0;
 }
 
-// Delivers an intercepted stroke to a waiting IOCTL_KIF_WAIT_RECEIVE request
+// Delivers an intercepted stroke to a waiting IOCTL_AXON_WAIT_RECEIVE request
 // or buffers it in the ring buffer. Returns FALSE if overflowed (caller passes
 // the packet through to the OS so input cannot permanently stall).
 static BOOLEAN
-KifDispatchInterceptedStroke(
-    _In_ const KIF_STROKE_PACKET* Packet
+AxonDispatchInterceptedStroke(
+    _In_ const AXON_STROKE_PACKET* Packet
 )
 {
     WDFREQUEST pendingReq = NULL;
@@ -610,9 +609,9 @@ KifDispatchInterceptedStroke(
 
     if (pendingReq != NULL) {
         accepted = TRUE;
-    } else if (g_Control.RingCount < KIF_STROKE_RING_CAP) {
+    } else if (g_Control.RingCount < AXON_STROKE_RING_CAP) {
         g_Control.StrokeRing[g_Control.RingTail] = *Packet;
-        g_Control.RingTail = (g_Control.RingTail + 1) % KIF_STROKE_RING_CAP;
+        g_Control.RingTail = (g_Control.RingTail + 1) % AXON_STROKE_RING_CAP;
         g_Control.RingCount++;
         accepted = TRUE;
     }
@@ -624,16 +623,16 @@ KifDispatchInterceptedStroke(
         size_t outLen = 0;
         NTSTATUS status = WdfRequestRetrieveOutputBuffer(
             pendingReq,
-            sizeof(KIF_STROKE_PACKET),
+            sizeof(AXON_STROKE_PACKET),
             &outBuf,
             &outLen
         );
         if (NT_SUCCESS(status)) {
-            RtlCopyMemory(outBuf, Packet, sizeof(KIF_STROKE_PACKET));
+            RtlCopyMemory(outBuf, Packet, sizeof(AXON_STROKE_PACKET));
             WdfRequestCompleteWithInformation(
                 pendingReq,
                 STATUS_SUCCESS,
-                sizeof(KIF_STROKE_PACKET)
+                sizeof(AXON_STROKE_PACKET)
             );
         } else {
             WdfRequestComplete(pendingReq, status);
@@ -644,7 +643,7 @@ KifDispatchInterceptedStroke(
 }
 
 VOID
-KifKbdServiceCallback(
+AxonKbdServiceCallback(
     _In_ PDEVICE_OBJECT DeviceObject,
     _In_ PKEYBOARD_INPUT_DATA InputDataStart,
     _In_ PKEYBOARD_INPUT_DATA InputDataEnd,
@@ -652,15 +651,15 @@ KifKbdServiceCallback(
 )
 {
     WDFDEVICE device = WdfWdmDeviceGetWdfDeviceHandle(DeviceObject);
-    PKIF_FILTER_CONTEXT ctx = KifGetFilterContext(device);
+    PAXON_FILTER_CONTEXT ctx = AxonGetFilterContext(device);
     PSERVICE_CALLBACK_ROUTINE upperService =
         (PSERVICE_CALLBACK_ROUTINE)(ULONG_PTR)ctx->UpperConnectData.ClassService;
     PDEVICE_OBJECT upperDevice = ctx->UpperConnectData.ClassDeviceObject;
 
     ULONG deviceId = ctx->DeviceId;
-    USHORT filterMask = KIF_FILTER_KEY_NONE;
+    USHORT filterMask = AXON_FILTER_KEY_NONE;
 
-    if (deviceId >= 1 && deviceId <= KIF_MAX_DEVICES) {
+    if (deviceId >= 1 && deviceId <= AXON_MAX_DEVICES) {
         WdfSpinLockAcquire(g_Control.Lock);
         if (g_Control.ActiveClients > 0) {
             filterMask = g_Control.FilterMasks[deviceId - 1];
@@ -669,7 +668,7 @@ KifKbdServiceCallback(
     }
 
     // Fast path: no filter active -> zero-copy passthrough
-    if (filterMask == KIF_FILTER_KEY_NONE) {
+    if (filterMask == AXON_FILTER_KEY_NONE) {
         upperService(upperDevice, InputDataStart, InputDataEnd, InputDataConsumed);
         return;
     }
@@ -681,16 +680,16 @@ KifKbdServiceCallback(
 
     for (PKEYBOARD_INPUT_DATA cur = InputDataStart; cur < InputDataEnd; cur++) {
         BOOLEAN intercepted = FALSE;
-        if (KifPacketMatchesKeyboardFilter(filterMask, cur)) {
-            KIF_STROKE_PACKET pkt;
+        if (AxonPacketMatchesKeyboardFilter(filterMask, cur)) {
+            AXON_STROKE_PACKET pkt;
             RtlZeroMemory(&pkt, sizeof(pkt));
             pkt.DeviceId = deviceId;
-            pkt.Kind = KIF_DEVICE_KIND_KEYBOARD;
+            pkt.Kind = AXON_DEVICE_KIND_KEYBOARD;
             pkt.Data.Key.Code = cur->MakeCode;
             pkt.Data.Key.State = cur->Flags;
             pkt.Data.Key.Information = cur->ExtraInformation;
 
-            if (KifDispatchInterceptedStroke(&pkt)) {
+            if (AxonDispatchInterceptedStroke(&pkt)) {
                 intercepted = TRUE;
                 interceptedCount++;
             }
@@ -717,7 +716,7 @@ KifKbdServiceCallback(
 }
 
 VOID
-KifMouServiceCallback(
+AxonMouServiceCallback(
     _In_ PDEVICE_OBJECT DeviceObject,
     _In_ PMOUSE_INPUT_DATA InputDataStart,
     _In_ PMOUSE_INPUT_DATA InputDataEnd,
@@ -725,15 +724,15 @@ KifMouServiceCallback(
 )
 {
     WDFDEVICE device = WdfWdmDeviceGetWdfDeviceHandle(DeviceObject);
-    PKIF_FILTER_CONTEXT ctx = KifGetFilterContext(device);
+    PAXON_FILTER_CONTEXT ctx = AxonGetFilterContext(device);
     PSERVICE_CALLBACK_ROUTINE upperService =
         (PSERVICE_CALLBACK_ROUTINE)(ULONG_PTR)ctx->UpperConnectData.ClassService;
     PDEVICE_OBJECT upperDevice = ctx->UpperConnectData.ClassDeviceObject;
 
     ULONG deviceId = ctx->DeviceId;
-    USHORT filterMask = KIF_FILTER_MOUSE_NONE;
+    USHORT filterMask = AXON_FILTER_MOUSE_NONE;
 
-    if (deviceId >= 1 && deviceId <= KIF_MAX_DEVICES) {
+    if (deviceId >= 1 && deviceId <= AXON_MAX_DEVICES) {
         WdfSpinLockAcquire(g_Control.Lock);
         if (g_Control.ActiveClients > 0) {
             filterMask = g_Control.FilterMasks[deviceId - 1];
@@ -742,7 +741,7 @@ KifMouServiceCallback(
     }
 
     // Fast path: no filter active -> zero-copy passthrough
-    if (filterMask == KIF_FILTER_MOUSE_NONE) {
+    if (filterMask == AXON_FILTER_MOUSE_NONE) {
         upperService(upperDevice, InputDataStart, InputDataEnd, InputDataConsumed);
         return;
     }
@@ -754,11 +753,11 @@ KifMouServiceCallback(
 
     for (PMOUSE_INPUT_DATA cur = InputDataStart; cur < InputDataEnd; cur++) {
         BOOLEAN intercepted = FALSE;
-        if (KifPacketMatchesMouseFilter(filterMask, cur)) {
-            KIF_STROKE_PACKET pkt;
+        if (AxonPacketMatchesMouseFilter(filterMask, cur)) {
+            AXON_STROKE_PACKET pkt;
             RtlZeroMemory(&pkt, sizeof(pkt));
             pkt.DeviceId = deviceId;
-            pkt.Kind = KIF_DEVICE_KIND_MOUSE;
+            pkt.Kind = AXON_DEVICE_KIND_MOUSE;
             pkt.Data.Mouse.State = cur->ButtonFlags;
             pkt.Data.Mouse.Flags = cur->Flags;
             pkt.Data.Mouse.Rolling = (SHORT)cur->ButtonData;
@@ -766,7 +765,7 @@ KifMouServiceCallback(
             pkt.Data.Mouse.Y = cur->LastY;
             pkt.Data.Mouse.Information = cur->ExtraInformation;
 
-            if (KifDispatchInterceptedStroke(&pkt)) {
+            if (AxonDispatchInterceptedStroke(&pkt)) {
                 intercepted = TRUE;
                 interceptedCount++;
             }
@@ -793,18 +792,18 @@ KifMouServiceCallback(
 }
 
 VOID
-KifEvtInjectDpc(
+AxonEvtInjectDpc(
     _In_ WDFDPC Dpc
 )
 {
     WDFDEVICE device = (WDFDEVICE)WdfDpcGetParentObject(Dpc);
-    PKIF_FILTER_CONTEXT ctx = KifGetFilterContext(device);
+    PAXON_FILTER_CONTEXT ctx = AxonGetFilterContext(device);
     PSERVICE_CALLBACK_ROUTINE upperService;
     PDEVICE_OBJECT upperDevice;
 
     for (;;) {
         ULONG batchCount = 0;
-        ULONG kind = KIF_DEVICE_KIND_NONE;
+        ULONG kind = AXON_DEVICE_KIND_NONE;
         KEYBOARD_INPUT_DATA kbdBatch[32];
         MOUSE_INPUT_DATA mouBatch[32];
 
@@ -819,14 +818,14 @@ KifEvtInjectDpc(
         upperDevice = ctx->UpperConnectData.ClassDeviceObject;
 
         while (ctx->InjectCount > 0 && batchCount < 32) {
-            if (kind == KIF_DEVICE_KIND_KEYBOARD) {
+            if (kind == AXON_DEVICE_KIND_KEYBOARD) {
                 kbdBatch[batchCount++] = ctx->InjectRing.Kbd[ctx->InjectHead];
-            } else if (kind == KIF_DEVICE_KIND_MOUSE) {
+            } else if (kind == AXON_DEVICE_KIND_MOUSE) {
                 mouBatch[batchCount++] = ctx->InjectRing.Mou[ctx->InjectHead];
             } else {
                 break;
             }
-            ctx->InjectHead = (ctx->InjectHead + 1) % KIF_INJECT_RING_CAP;
+            ctx->InjectHead = (ctx->InjectHead + 1) % AXON_INJECT_RING_CAP;
             ctx->InjectCount--;
         }
         WdfSpinLockRelease(ctx->InjectLock);
@@ -836,16 +835,16 @@ KifEvtInjectDpc(
         }
 
         ULONG consumed = 0;
-        if (kind == KIF_DEVICE_KIND_KEYBOARD) {
+        if (kind == AXON_DEVICE_KIND_KEYBOARD) {
             upperService(upperDevice, kbdBatch, kbdBatch + batchCount, &consumed);
-        } else if (kind == KIF_DEVICE_KIND_MOUSE) {
+        } else if (kind == AXON_DEVICE_KIND_MOUSE) {
             upperService(upperDevice, mouBatch, mouBatch + batchCount, &consumed);
         }
     }
 }
 
 VOID
-KifEvtControlFileCreate(
+AxonEvtControlFileCreate(
     _In_ WDFDEVICE Device,
     _In_ WDFREQUEST Request,
     _In_ WDFFILEOBJECT FileObject
@@ -862,7 +861,7 @@ KifEvtControlFileCreate(
 }
 
 VOID
-KifEvtControlFileClose(
+AxonEvtControlFileClose(
     _In_ WDFFILEOBJECT FileObject
 )
 {
@@ -883,15 +882,15 @@ KifEvtControlFileClose(
 }
 
 static NTSTATUS
-KifHandleSendStroke(
-    _In_ const KIF_STROKE_PACKET* Pkt
+AxonHandleSendStroke(
+    _In_ const AXON_STROKE_PACKET* Pkt
 )
 {
-    PKIF_FILTER_CONTEXT ctx = NULL;
+    PAXON_FILTER_CONTEXT ctx = NULL;
     BOOLEAN rundownAcquired = FALSE;
     NTSTATUS status = STATUS_SUCCESS;
 
-    if (Pkt->DeviceId < 1 || Pkt->DeviceId > KIF_MAX_DEVICES) {
+    if (Pkt->DeviceId < 1 || Pkt->DeviceId > AXON_MAX_DEVICES) {
         return STATUS_INVALID_PARAMETER;
     }
 
@@ -906,8 +905,8 @@ KifHandleSendStroke(
         return STATUS_DEVICE_NOT_CONNECTED;
     }
 
-    if ((ctx->Kind == KIF_DEVICE_KIND_KEYBOARD && Pkt->Kind != KIF_DEVICE_KIND_KEYBOARD) ||
-        (ctx->Kind == KIF_DEVICE_KIND_MOUSE && Pkt->Kind != KIF_DEVICE_KIND_MOUSE)) {
+    if ((ctx->Kind == AXON_DEVICE_KIND_KEYBOARD && Pkt->Kind != AXON_DEVICE_KIND_KEYBOARD) ||
+        (ctx->Kind == AXON_DEVICE_KIND_MOUSE && Pkt->Kind != AXON_DEVICE_KIND_MOUSE)) {
         ExReleaseRundownProtection(&ctx->Rundown);
         return STATUS_INVALID_PARAMETER;
     }
@@ -915,10 +914,10 @@ KifHandleSendStroke(
     WdfSpinLockAcquire(ctx->InjectLock);
     if (ctx->Stopping || ctx->UpperConnectData.ClassService == NULL) {
         status = STATUS_DEVICE_NOT_CONNECTED;
-    } else if (ctx->InjectCount >= KIF_INJECT_RING_CAP) {
+    } else if (ctx->InjectCount >= AXON_INJECT_RING_CAP) {
         status = STATUS_INSUFFICIENT_RESOURCES;
     } else {
-        if (ctx->Kind == KIF_DEVICE_KIND_KEYBOARD) {
+        if (ctx->Kind == AXON_DEVICE_KIND_KEYBOARD) {
             KEYBOARD_INPUT_DATA kd;
             RtlZeroMemory(&kd, sizeof(kd));
             kd.UnitId = 0;
@@ -938,7 +937,7 @@ KifHandleSendStroke(
             md.ExtraInformation = Pkt->Data.Mouse.Information;
             ctx->InjectRing.Mou[ctx->InjectTail] = md;
         }
-        ctx->InjectTail = (ctx->InjectTail + 1) % KIF_INJECT_RING_CAP;
+        ctx->InjectTail = (ctx->InjectTail + 1) % AXON_INJECT_RING_CAP;
         ctx->InjectCount++;
         WdfDpcEnqueue(ctx->InjectDpc);
     }
@@ -949,7 +948,7 @@ KifHandleSendStroke(
 }
 
 VOID
-KifEvtControlDeviceControl(
+AxonEvtControlDeviceControl(
     _In_ WDFQUEUE Queue,
     _In_ WDFREQUEST Request,
     _In_ size_t OutputBufferLength,
@@ -965,33 +964,33 @@ KifEvtControlDeviceControl(
     UNREFERENCED_PARAMETER(InputBufferLength);
 
     switch (IoControlCode) {
-    case IOCTL_KIF_GET_VERSION: {
-        PKIF_VERSION_INFO info = NULL;
+    case IOCTL_AXON_GET_VERSION: {
+        PAXON_VERSION_INFO info = NULL;
         status = WdfRequestRetrieveOutputBuffer(Request, sizeof(*info), (PVOID*)&info, NULL);
         if (NT_SUCCESS(status)) {
-            info->Version = KIF_DRIVER_VERSION;
-            info->MaxKeyboards = KIF_MAX_KEYBOARDS;
-            info->MaxMice = KIF_MAX_MICE;
+            info->Version = AXON_DRIVER_VERSION;
+            info->MaxKeyboards = AXON_MAX_KEYBOARDS;
+            info->MaxMice = AXON_MAX_MICE;
             bytesReturned = sizeof(*info);
         }
         break;
     }
 
-    case IOCTL_KIF_LIST_DEVICES: {
-        PKIF_DEVICE_LIST list = NULL;
+    case IOCTL_AXON_LIST_DEVICES: {
+        PAXON_DEVICE_LIST list = NULL;
         status = WdfRequestRetrieveOutputBuffer(Request, sizeof(*list), (PVOID*)&list, NULL);
         if (NT_SUCCESS(status)) {
             ULONG kbdMask = 0;
             ULONG mouMask = 0;
 
             WdfSpinLockAcquire(g_TableLock);
-            for (ULONG i = 0; i < KIF_MAX_KEYBOARDS; i++) {
+            for (ULONG i = 0; i < AXON_MAX_KEYBOARDS; i++) {
                 if (g_Slots[i] != NULL) {
                     kbdMask |= (1UL << i);
                 }
             }
-            for (ULONG i = 0; i < KIF_MAX_MICE; i++) {
-                if (g_Slots[KIF_MAX_KEYBOARDS + i] != NULL) {
+            for (ULONG i = 0; i < AXON_MAX_MICE; i++) {
+                if (g_Slots[AXON_MAX_KEYBOARDS + i] != NULL) {
                     mouMask |= (1UL << i);
                 }
             }
@@ -1004,11 +1003,11 @@ KifEvtControlDeviceControl(
         break;
     }
 
-    case IOCTL_KIF_SET_FILTER: {
-        PKIF_FILTER_REQUEST req = NULL;
+    case IOCTL_AXON_SET_FILTER: {
+        PAXON_FILTER_REQUEST req = NULL;
         status = WdfRequestRetrieveInputBuffer(Request, sizeof(*req), (PVOID*)&req, NULL);
         if (NT_SUCCESS(status)) {
-            if (req->DeviceId < 1 || req->DeviceId > KIF_MAX_DEVICES) {
+            if (req->DeviceId < 1 || req->DeviceId > AXON_MAX_DEVICES) {
                 status = STATUS_INVALID_PARAMETER;
             } else {
                 WdfSpinLockAcquire(g_Control.Lock);
@@ -1019,15 +1018,15 @@ KifEvtControlDeviceControl(
         break;
     }
 
-    case IOCTL_KIF_GET_FILTER: {
-        PKIF_FILTER_REQUEST inReq = NULL;
-        PKIF_FILTER_REQUEST outReq = NULL;
+    case IOCTL_AXON_GET_FILTER: {
+        PAXON_FILTER_REQUEST inReq = NULL;
+        PAXON_FILTER_REQUEST outReq = NULL;
         status = WdfRequestRetrieveInputBuffer(Request, sizeof(*inReq), (PVOID*)&inReq, NULL);
         if (NT_SUCCESS(status)) {
             status = WdfRequestRetrieveOutputBuffer(Request, sizeof(*outReq), (PVOID*)&outReq, NULL);
         }
         if (NT_SUCCESS(status)) {
-            if (inReq->DeviceId < 1 || inReq->DeviceId > KIF_MAX_DEVICES) {
+            if (inReq->DeviceId < 1 || inReq->DeviceId > AXON_MAX_DEVICES) {
                 status = STATUS_INVALID_PARAMETER;
             } else {
                 ULONG id = inReq->DeviceId;
@@ -1045,7 +1044,7 @@ KifEvtControlDeviceControl(
         break;
     }
 
-    case IOCTL_KIF_RESET_FILTERS: {
+    case IOCTL_AXON_RESET_FILTERS: {
         WdfSpinLockAcquire(g_Control.Lock);
         RtlZeroMemory(g_Control.FilterMasks, sizeof(g_Control.FilterMasks));
         g_Control.RingHead = 0;
@@ -1055,8 +1054,8 @@ KifEvtControlDeviceControl(
         break;
     }
 
-    case IOCTL_KIF_GET_HARDWARE_ID: {
-        PKIF_HWID_REQUEST inReq = NULL;
+    case IOCTL_AXON_GET_HARDWARE_ID: {
+        PAXON_HWID_REQUEST inReq = NULL;
         PVOID outBuf = NULL;
         size_t outLen = 0;
         status = WdfRequestRetrieveInputBuffer(Request, sizeof(*inReq), (PVOID*)&inReq, NULL);
@@ -1064,10 +1063,10 @@ KifEvtControlDeviceControl(
             status = WdfRequestRetrieveOutputBuffer(Request, sizeof(WCHAR), &outBuf, &outLen);
         }
         if (NT_SUCCESS(status)) {
-            if (inReq->DeviceId < 1 || inReq->DeviceId > KIF_MAX_DEVICES) {
+            if (inReq->DeviceId < 1 || inReq->DeviceId > AXON_MAX_DEVICES) {
                 status = STATUS_INVALID_PARAMETER;
             } else {
-                PKIF_FILTER_CONTEXT ctx = NULL;
+                PAXON_FILTER_CONTEXT ctx = NULL;
                 BOOLEAN rundownAcquired = FALSE;
                 WdfSpinLockAcquire(g_TableLock);
                 ctx = g_Slots[inReq->DeviceId - 1];
@@ -1094,21 +1093,21 @@ KifEvtControlDeviceControl(
         break;
     }
 
-    case IOCTL_KIF_WAIT_RECEIVE: {
-        PKIF_STROKE_PACKET outPkt = NULL;
+    case IOCTL_AXON_WAIT_RECEIVE: {
+        PAXON_STROKE_PACKET outPkt = NULL;
         status = WdfRequestRetrieveOutputBuffer(Request, sizeof(*outPkt), (PVOID*)&outPkt, NULL);
         if (!NT_SUCCESS(status)) {
             break;
         }
 
-        KIF_STROKE_PACKET popped;
+        AXON_STROKE_PACKET popped;
         BOOLEAN hasBuffered = FALSE;
         RtlZeroMemory(&popped, sizeof(popped));
 
         WdfSpinLockAcquire(g_Control.Lock);
         if (g_Control.RingCount > 0) {
             popped = g_Control.StrokeRing[g_Control.RingHead];
-            g_Control.RingHead = (g_Control.RingHead + 1) % KIF_STROKE_RING_CAP;
+            g_Control.RingHead = (g_Control.RingHead + 1) % AXON_STROKE_RING_CAP;
             g_Control.RingCount--;
             hasBuffered = TRUE;
         } else if (g_Control.PendingReadQueue != NULL) {
@@ -1131,11 +1130,11 @@ KifEvtControlDeviceControl(
         break;
     }
 
-    case IOCTL_KIF_SEND: {
-        PKIF_STROKE_PACKET inPkt = NULL;
+    case IOCTL_AXON_SEND: {
+        PAXON_STROKE_PACKET inPkt = NULL;
         status = WdfRequestRetrieveInputBuffer(Request, sizeof(*inPkt), (PVOID*)&inPkt, NULL);
         if (NT_SUCCESS(status)) {
-            status = KifHandleSendStroke(inPkt);
+            status = AxonHandleSendStroke(inPkt);
         }
         break;
     }

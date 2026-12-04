@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Removes kinputfilt from Keyboard/Mouse UpperFilters and deletes the service.
+    Removes axon from Keyboard/Mouse UpperFilters and deletes the service.
 #>
 [CmdletBinding()]
 param(
@@ -22,7 +22,7 @@ function Remove-ClassUpperFilter {
     $regPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$ClassGuid"
     $current = (Get-ItemProperty -Path $regPath -Name UpperFilters -ErrorAction SilentlyContinue).UpperFilters
     if (-not $current) { return }
-    $filtered = @($current | Where-Object { $_ -ne "kinputfilt" })
+    $filtered = @($current | Where-Object { $_ -ne "axon" })
     Set-ItemProperty -Path $regPath -Name UpperFilters -Type MultiString -Value $filtered
     Write-Host "Updated $ClassGuid UpperFilters -> $($filtered -join ', ')"
 }
@@ -30,14 +30,14 @@ function Remove-ClassUpperFilter {
 Remove-ClassUpperFilter -ClassGuid "{4d36e96b-e325-11ce-bfc1-08002be10318}"
 Remove-ClassUpperFilter -ClassGuid "{4d36e96f-e325-11ce-bfc1-08002be10318}"
 
-& sc.exe delete kinputfilt | Out-Null
+& sc.exe delete axon | Out-Null
 
-$SysDst = "$env:SystemRoot\System32\drivers\kinputfilt.sys"
+$SysDst = "$env:SystemRoot\System32\drivers\axon.sys"
 if (Test-Path $SysDst) {
     Remove-Item $SysDst -Force -ErrorAction SilentlyContinue
 }
 
-Write-Host "kinputfilt removed. Reboot to fully detach from active input stacks."
+Write-Host "axon removed. Reboot to fully detach from active input stacks."
 if ($Reboot) {
     Restart-Computer -Force
 }

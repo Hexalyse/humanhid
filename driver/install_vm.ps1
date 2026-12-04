@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Installs kinputfilt.sys inside a Windows test VM (requires Administrator + testsigning on).
+    Installs axon.sys inside a Windows test VM (requires Administrator + testsigning on).
 #>
 [CmdletBinding()]
 param(
@@ -20,9 +20,9 @@ if (-not $isAdmin) {
     throw "Please run install_vm.ps1 from an Administrator PowerShell inside the test VM."
 }
 
-$SysSrc = Join-Path $PackageDir "kinputfilt.sys"
-$CerSrc = Join-Path $PackageDir "kinputfilt-test.cer"
-$SysDst = "$env:SystemRoot\System32\drivers\kinputfilt.sys"
+$SysSrc = Join-Path $PackageDir "axon.sys"
+$CerSrc = Join-Path $PackageDir "axon-test.cer"
+$SysDst = "$env:SystemRoot\System32\drivers\axon.sys"
 
 if (-not (Test-Path $SysSrc)) { throw "Missing $SysSrc" }
 
@@ -36,17 +36,17 @@ if (Test-Path $CerSrc) {
 }
 
 # 2. Copy driver binary and register kernel service
-Write-Host "Copying kinputfilt.sys to $SysDst..."
+Write-Host "Copying axon.sys to $SysDst..."
 Copy-Item $SysSrc $SysDst -Force
 
-$svc = Get-Service -Name "kinputfilt" -ErrorAction SilentlyContinue
+$svc = Get-Service -Name "axon" -ErrorAction SilentlyContinue
 if (-not $svc) {
-    Write-Host "Creating kernel service 'kinputfilt'..."
-    & sc.exe create kinputfilt type= kernel start= demand error= normal binPath= "System32\drivers\kinputfilt.sys" DisplayName= "KMDF Keyboard & Mouse Input Filter"
+    Write-Host "Creating kernel service 'axon'..."
+    & sc.exe create axon type= kernel start= demand error= normal binPath= "System32\drivers\axon.sys" DisplayName= "Axon Input Filter Driver"
     if ($LASTEXITCODE -ne 0) { throw "sc create failed" }
 }
 
-# 3. Insert 'kinputfilt' BEFORE kbdclass / mouclass in class UpperFilters
+# 3. Insert 'axon' BEFORE kbdclass / mouclass in class UpperFilters
 function Add-ClassUpperFilter {
     param(
         [string]$ClassGuid,
@@ -57,15 +57,15 @@ function Add-ClassUpperFilter {
     if (-not $current) { $current = @($BeforeDriver) }
     $list = [System.Collections.Generic.List[string]]::new()
     foreach ($item in $current) {
-        if ($item -ne "kinputfilt") {
+        if ($item -ne "axon") {
             if ($item -eq $BeforeDriver) {
-                $list.Add("kinputfilt")
+                $list.Add("axon")
             }
             $list.Add($item)
         }
     }
-    if (-not $list.Contains("kinputfilt")) {
-        $list.Insert(0, "kinputfilt")
+    if (-not $list.Contains("axon")) {
+        $list.Insert(0, "axon")
     }
     Set-ItemProperty -Path $regPath -Name UpperFilters -Type MultiString -Value $list.ToArray()
     Write-Host "Updated $ClassGuid UpperFilters -> $($list -join ', ')"
@@ -78,7 +78,7 @@ if (-not $KeyboardOnly) {
     Add-ClassUpperFilter -ClassGuid "{4d36e96f-e325-11ce-bfc1-08002be10318}" -BeforeDriver "mouclass"
 }
 
-Write-Host "kinputfilt installed. A reboot is required for the class filter to attach to input devices."
+Write-Host "axon installed. A reboot is required for the class filter to attach to input devices."
 if ($Reboot) {
     Restart-Computer -Force
 }

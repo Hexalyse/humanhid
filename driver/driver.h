@@ -7,16 +7,16 @@
 #include <ntddmou.h>
 #include <wdmsec.h>
 
-#include "kif_shared.h"
+#include "axon_shared.h"
 
-#define KIF_POOL_TAG        'fiKK'
-#define KIF_STROKE_RING_CAP 512
-#define KIF_INJECT_RING_CAP 128
+#define AXON_POOL_TAG        'noxA'
+#define AXON_STROKE_RING_CAP 512
+#define AXON_INJECT_RING_CAP 128
 
-typedef struct _KIF_FILTER_CONTEXT {
+typedef struct _AXON_FILTER_CONTEXT {
     WDFDEVICE Device;
     ULONG DeviceId;       // 0 if not yet connected, 1..10 kbd, 11..20 mouse
-    ULONG Kind;           // KIF_DEVICE_KIND_*
+    ULONG Kind;           // AXON_DEVICE_KIND_*
     CONNECT_DATA UpperConnectData;
 
     WDFSPINLOCK InjectLock;
@@ -27,21 +27,21 @@ typedef struct _KIF_FILTER_CONTEXT {
 
     // Pending packets to inject via DPC at DISPATCH_LEVEL
     union {
-        KEYBOARD_INPUT_DATA Kbd[KIF_INJECT_RING_CAP];
-        MOUSE_INPUT_DATA Mou[KIF_INJECT_RING_CAP];
+        KEYBOARD_INPUT_DATA Kbd[AXON_INJECT_RING_CAP];
+        MOUSE_INPUT_DATA Mou[AXON_INJECT_RING_CAP];
     } InjectRing;
     ULONG InjectHead;
     ULONG InjectTail;
     ULONG InjectCount;
 
     // Cached Hardware ID (null-terminated wide string)
-    WCHAR HardwareId[KIF_MAX_HWID_CHARS];
+    WCHAR HardwareId[AXON_MAX_HWID_CHARS];
     ULONG HardwareIdBytes;
-} KIF_FILTER_CONTEXT, *PKIF_FILTER_CONTEXT;
+} AXON_FILTER_CONTEXT, *PAXON_FILTER_CONTEXT;
 
-WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(KIF_FILTER_CONTEXT, KifGetFilterContext)
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(AXON_FILTER_CONTEXT, AxonGetFilterContext)
 
-typedef struct _KIF_CONTROL_STATE {
+typedef struct _AXON_CONTROL_STATE {
     WDFDEVICE ControlDevice;
     WDFQUEUE PendingReadQueue;
     WDFSPINLOCK Lock;
@@ -50,35 +50,35 @@ typedef struct _KIF_CONTROL_STATE {
     LONG AttachedFilters;
 
     // Per-slot filter bitmasks (index 0..19 -> DeviceId 1..20)
-    USHORT FilterMasks[KIF_MAX_DEVICES];
+    USHORT FilterMasks[AXON_MAX_DEVICES];
 
     // Ring buffer of intercepted strokes waiting for user mode
-    KIF_STROKE_PACKET StrokeRing[KIF_STROKE_RING_CAP];
+    AXON_STROKE_PACKET StrokeRing[AXON_STROKE_RING_CAP];
     ULONG RingHead;
     ULONG RingTail;
     ULONG RingCount;
-} KIF_CONTROL_STATE, *PKIF_CONTROL_STATE;
+} AXON_CONTROL_STATE, *PAXON_CONTROL_STATE;
 
 DRIVER_INITIALIZE DriverEntry;
-EVT_WDF_DRIVER_DEVICE_ADD KifEvtDeviceAdd;
-EVT_WDF_DRIVER_UNLOAD KifEvtDriverUnload;
-EVT_WDF_OBJECT_CONTEXT_CLEANUP KifEvtFilterCleanup;
-EVT_WDF_DEVICE_SELF_MANAGED_IO_CLEANUP KifEvtSelfManagedIoCleanup;
-EVT_WDF_IO_QUEUE_IO_INTERNAL_DEVICE_CONTROL KifEvtInternalDeviceControl;
-EVT_WDF_DPC KifEvtInjectDpc;
+EVT_WDF_DRIVER_DEVICE_ADD AxonEvtDeviceAdd;
+EVT_WDF_DRIVER_UNLOAD AxonEvtDriverUnload;
+EVT_WDF_OBJECT_CONTEXT_CLEANUP AxonEvtFilterCleanup;
+EVT_WDF_DEVICE_SELF_MANAGED_IO_CLEANUP AxonEvtSelfManagedIoCleanup;
+EVT_WDF_IO_QUEUE_IO_INTERNAL_DEVICE_CONTROL AxonEvtInternalDeviceControl;
+EVT_WDF_DPC AxonEvtInjectDpc;
 
-EVT_WDF_DEVICE_FILE_CREATE KifEvtControlFileCreate;
-EVT_WDF_FILE_CLOSE KifEvtControlFileClose;
-EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL KifEvtControlDeviceControl;
+EVT_WDF_DEVICE_FILE_CREATE AxonEvtControlFileCreate;
+EVT_WDF_FILE_CLOSE AxonEvtControlFileClose;
+EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL AxonEvtControlDeviceControl;
 
-VOID KifKbdServiceCallback(
+VOID AxonKbdServiceCallback(
     _In_ PDEVICE_OBJECT DeviceObject,
     _In_ PKEYBOARD_INPUT_DATA InputDataStart,
     _In_ PKEYBOARD_INPUT_DATA InputDataEnd,
     _Inout_ PULONG InputDataConsumed
 );
 
-VOID KifMouServiceCallback(
+VOID AxonMouServiceCallback(
     _In_ PDEVICE_OBJECT DeviceObject,
     _In_ PMOUSE_INPUT_DATA InputDataStart,
     _In_ PMOUSE_INPUT_DATA InputDataEnd,
