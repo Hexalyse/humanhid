@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Compiles, packages (.cat), and test-signs axon.sys (x64 KMDF 1.15).
+    Compiles, packages (.cat), and test-signs kinputfilt.sys (x64 KMDF 1.15).
 #>
 [CmdletBinding()]
 param(
@@ -75,10 +75,10 @@ $LibPaths = @(
 
 $SrcFile = Join-Path $DriverDir "driver.c"
 $ObjFile = Join-Path $OutDir "driver.obj"
-$SysFile = Join-Path $OutDir "axon.sys"
-$PdbFile = Join-Path $OutDir "axon.pdb"
-$InfFile = Join-Path $OutDir "axon.inf"
-$CatFile = Join-Path $OutDir "axon.cat"
+$SysFile = Join-Path $OutDir "kinputfilt.sys"
+$PdbFile = Join-Path $OutDir "kinputfilt.pdb"
+$InfFile = Join-Path $OutDir "kinputfilt.inf"
+$CatFile = Join-Path $OutDir "kinputfilt.cat"
 
 # Compile kernel driver C source
 $ClArgs = @(
@@ -118,7 +118,7 @@ Write-Host "Compiling driver.c..."
 & $ClExe @ClArgs
 if ($LASTEXITCODE -ne 0) { throw "cl.exe failed with exit code $LASTEXITCODE" }
 
-# Link axon.sys (KMDF entry stub -> FxDriverEntry -> DriverEntry)
+# Link kinputfilt.sys (KMDF entry stub -> FxDriverEntry -> DriverEntry)
 $LinkArgs = @(
     "/nologo"
     "/DRIVER"
@@ -148,12 +148,12 @@ $LinkArgs += @(
     "BufferOverflowFastFailK.lib"
 )
 
-Write-Host "Linking axon.sys..."
+Write-Host "Linking kinputfilt.sys..."
 & $LinkExe @LinkArgs
 if ($LASTEXITCODE -ne 0) { throw "link.exe failed with exit code $LASTEXITCODE" }
 
 # Copy & stamp INF
-Copy-Item (Join-Path $DriverDir "axon.inf") $InfFile -Force
+Copy-Item (Join-Path $DriverDir "kinputfilt.inf") $InfFile -Force
 if (Test-Path $StampInf) {
     Write-Host "Stamping INF..."
     $utcDate = (Get-Date).ToUniversalTime().ToString("MM/dd/yyyy")
@@ -167,10 +167,12 @@ Write-Host "Generating catalog with inf2cat..."
 if ($LASTEXITCODE -ne 0) { throw "inf2cat.exe failed with exit code $LASTEXITCODE" }
 
 # Create or reuse local development test certificate (for VM testsigning mode only)
-$CerFile = Join-Path $CertDir "axon-test.cer"
+$CerFile = Join-Path $CertDir "kinputfilt-test.cer"
+$PfxFile = Join-Path $CertDir "kinputfilt-test.pfx"
+$CertThumb = $null
 
 $ExistingCert = Get-ChildItem Cert:\CurrentUser\My |
-    Where-Object { $_.Subject -eq "CN=Axon Dev Test" -and $_.HasPrivateKey } |
+    Where-Object { $_.Subject -eq "CN=KInputFilt Dev Test" -and $_.HasPrivateKey } |
     Sort-Object NotAfter -Descending |
     Select-Object -First 1
 
@@ -178,7 +180,7 @@ if (-not $ExistingCert) {
     Write-Host "Creating self-signed dev test certificate in CurrentUser\My..."
     $ExistingCert = New-SelfSignedCertificate `
         -Type CodeSigningCert `
-        -Subject "CN=Axon Dev Test" `
+        -Subject "CN=KInputFilt Dev Test" `
         -CertStoreLocation "Cert:\CurrentUser\My" `
         -HashAlgorithm SHA256 `
         -KeyLength 2048 `
@@ -186,10 +188,10 @@ if (-not $ExistingCert) {
 }
 $CertThumb = $ExistingCert.Thumbprint
 Export-Certificate -Cert $ExistingCert -FilePath $CerFile -Force | Out-Null
-Copy-Item $CerFile (Join-Path $OutDir "axon-test.cer") -Force
+Copy-Item $CerFile (Join-Path $OutDir "kinputfilt-test.cer") -Force
 
 # Test-sign .sys and .cat
-Write-Host "Test-signing axon.sys and axon.cat..."
+Write-Host "Test-signing kinputfilt.sys and kinputfilt.cat..."
 & $SignTool sign /v /fd SHA256 /s My /sha1 $CertThumb "$SysFile" "$CatFile"
 if ($LASTEXITCODE -ne 0) { throw "signtool.exe failed with exit code $LASTEXITCODE" }
 
@@ -198,4 +200,4 @@ Write-Host "Build succeeded!"
 Write-Host "  Driver : $SysFile"
 Write-Host "  INF    : $InfFile"
 Write-Host "  CAT    : $CatFile"
-Write-Host "  Cert   : $(Join-Path $OutDir 'axon-test.cer')"
+Write-Host "  Cert   : $(Join-Path $OutDir 'kinputfilt-test.cer')"

@@ -6,7 +6,7 @@ import weakref
 import cv2
 import numpy as np
 
-import axon
+import kinput
 
 _last_frames = weakref.WeakKeyDictionary()
 _default_ctx = None
@@ -17,7 +17,7 @@ def _get_context(ctx=None):
     if ctx is not None:
         return ctx
     if _default_ctx is None:
-        _default_ctx = axon.Context()
+        _default_ctx = kinput.Context()
         _default_ctx.auto_capture_devices(keyboard=True, mouse=True)
     return _default_ctx
 
@@ -55,7 +55,7 @@ def smooth_move_to(target_x, target_y, duration_ms, ctx=None):
         input_ctx.move_to(target_x_int, target_y_int)
         return
 
-    start_x, start_y = axon.mouse_position()
+    start_x, start_y = kinput.mouse_position()
     distance_x = target_x - start_x
     distance_y = target_y - start_y
 
@@ -91,7 +91,7 @@ def organic_move_to(target_x, target_y, duration_ms, delay_after=0.0, ctx=None):
             time.sleep(delay_after)
         return
 
-    start_x, start_y = axon.mouse_position()
+    start_x, start_y = kinput.mouse_position()
     distance_x = abs(target_x - start_x)
     distance_y = abs(target_y - start_y)
 
