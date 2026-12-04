@@ -1,5 +1,4 @@
 dxcam==0.0.5
-interception-python==0.0.1
 numpy==1.26.4
 opencv-python==4.9.0.80
 pywin32==306

@@ -6,19 +6,20 @@ import weakref
 import cv2
 import numpy as np
 
-try:
-    import interception
-except ImportError:
-    interception = None
+import kinput
 
 _last_frames = weakref.WeakKeyDictionary()
+_default_ctx = None
 
 
-def _require_interception():
-    if interception is None:
-        raise ImportError(
-            "interception-python is required for mouse movement functions."
-        )
+def _get_context(ctx=None):
+    global _default_ctx
+    if ctx is not None:
+        return ctx
+    if _default_ctx is None:
+        _default_ctx = kinput.Context()
+        _default_ctx.auto_capture_devices(keyboard=True, mouse=True)
+    return _default_ctx
 
 
 def grab_frame(camera, retries=50, retry_delay=0.005):
@@ -45,16 +46,16 @@ def grab_frame(camera, retries=50, retry_delay=0.005):
     raise RuntimeError("Failed to grab an initial frame from camera.")
 
 
-def smooth_move_to(target_x, target_y, duration_ms):
-    _require_interception()
+def smooth_move_to(target_x, target_y, duration_ms, ctx=None):
+    input_ctx = _get_context(ctx)
     target_x_int = int(round(target_x))
     target_y_int = int(round(target_y))
     duration_s = duration_ms / 1000.0
     if duration_s <= 0:
-        interception.move_to(target_x_int, target_y_int)
+        input_ctx.move_to(target_x_int, target_y_int)
         return
 
-    start_x, start_y = interception.mouse_position()
+    start_x, start_y = kinput.mouse_position()
     distance_x = target_x - start_x
     distance_y = target_y - start_y
 
@@ -70,27 +71,27 @@ def smooth_move_to(target_x, target_y, duration_ms):
 
         current_x = start_x + distance_x * eased
         current_y = start_y + distance_y * eased
-        interception.move_to(int(round(current_x)), int(round(current_y)))
+        input_ctx.move_to(int(round(current_x)), int(round(current_y)))
 
         remaining = duration_s - (time.perf_counter() - start_time)
         if remaining > 0:
             time.sleep(min(0.005, remaining))
 
-    interception.move_to(target_x_int, target_y_int)
+    input_ctx.move_to(target_x_int, target_y_int)
 
 
-def organic_move_to(target_x, target_y, duration_ms, delay_after=0.0):
-    _require_interception()
+def organic_move_to(target_x, target_y, duration_ms, delay_after=0.0, ctx=None):
+    input_ctx = _get_context(ctx)
     target_x_int = int(round(target_x))
     target_y_int = int(round(target_y))
     duration_s = duration_ms / 1000.0
     if duration_s <= 0:
-        interception.move_to(target_x_int, target_y_int)
+        input_ctx.move_to(target_x_int, target_y_int)
         if delay_after > 0:
             time.sleep(delay_after)
         return
 
-    start_x, start_y = interception.mouse_position()
+    start_x, start_y = kinput.mouse_position()
     distance_x = abs(target_x - start_x)
     distance_y = abs(target_y - start_y)
 
@@ -126,13 +127,13 @@ def organic_move_to(target_x, target_y, duration_ms, delay_after=0.0):
             + eased * eased * target_y
         )
 
-        interception.move_to(int(round(current_x)), int(round(current_y)))
+        input_ctx.move_to(int(round(current_x)), int(round(current_y)))
 
         remaining = duration_s - (time.perf_counter() - start_time)
         if remaining > 0:
             time.sleep(min(0.005, remaining))
 
-    interception.move_to(target_x_int, target_y_int)
+    input_ctx.move_to(target_x_int, target_y_int)
     if delay_after > 0:
         time.sleep(delay_after)
 
