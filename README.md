@@ -1,6 +1,6 @@
 # kinputfilt — KMDF Keyboard & Mouse Input Filter Driver
 
-A minimal, modern **KMDF 1.15** keyboard and mouse class upper-filter driver for Windows 10/11 (x64) built from Microsoft's `kbfiltr`/`moufiltr` architecture, paired with a pure-stdlib Python `ctypes` client (`kinput.py`) exposing an Interception-compatible API and OpenCV/`dxcam` utilities (`utils.py`).
+A minimal, modern **KMDF 1.15** keyboard and mouse class upper-filter driver for Windows 10/11 (x64) built from Microsoft's `kbfiltr`/`moufiltr` architecture, paired with a zero-dependency Python `ctypes` client (`kinput.py`).
 
 ## Architecture
 
@@ -33,10 +33,10 @@ Key design choices:
 | `driver/build.ps1` | Compiles (`cl.exe`/`link.exe`), stamps INF, runs `inf2cat`, and test-signs `.sys` & `.cat` |
 | `driver/install_vm.ps1` | Imports dev test cert, installs service, and registers `UpperFilters` in a test VM |
 | `driver/uninstall_vm.ps1` | Removes `UpperFilters` entries and deletes the service |
-| `kinput.py` | Python `ctypes` client with Interception-compatible low-level & high-level API |
-| `utils.py` | `dxcam` frame capture, OpenCV template/pixel matching, and smooth/Bezier cursor movement |
-| `test.py`, `matching_perf.py` | Template-matching vs. direct pixel-comparison benchmarks |
-| `dump_events.py` | `pyWinhook` listener to inspect `LLKHF_INJECTED` / `LLMHF_INJECTED` on low-level hooks |
+| `kinput.py` | Zero-dependency Python `ctypes` client with Interception-compatible low-level & high-level API |
+| `scripts/dump_events.py` | `pyWinhook` listener to inspect `LLKHF_INJECTED` / `LLMHF_INJECTED` on low-level hooks |
+| `scripts/utils.py` | Optional `dxcam`/OpenCV screen-capture & smooth/Bezier cursor movement helpers |
+| `requirements.txt` | Optional Python dependencies for `scripts/` (`kinput.py` itself uses only the standard library) |
 
 ## Building the Driver
 
@@ -104,7 +104,7 @@ with kinput.Context() as ctx:
 ### High-level helpers
 ```python
 import kinput
-from utils import smooth_move_to, organic_move_to
+from scripts.utils import smooth_move_to, organic_move_to
 
 with kinput.Context() as ctx:
     ctx.auto_capture_devices()
