@@ -1,60 +1,62 @@
-import interception
-from utils import get_center_of_match, smooth_move_to, organic_move_to, matchTemplate_with_threshold, findAllTemplate_with_threshold, grab_frame, check_images_similar
-import dxcam
-import cv2
-import random
+import argparse
 import time
 
-def generate_mouse_delay():
-    return random.randint(30, 100) / 1000
+import cv2
+import dxcam
 
-interception.auto_capture_devices(keyboard=True, mouse=True)
-camera = dxcam.create(output_color="BGR")
-patch = cv2.imread('images/image.png')
+from utils import check_images_similar, grab_frame, matchTemplate_with_threshold
 
 
-frame = grab_frame(camera)
-# position patch should be : 359, 34
-# use dimension of patch
-cut_frame = frame[0:patch.shape[0], 0:patch.shape[1]]
-# display cut_frame
-match_found = matchTemplate_with_threshold(patch, cut_frame, 0.98, debug=True)
-#match_found = matchTemplate_with_threshold(patch, frame, 0.98)
-print(match_found)
-# display frame
-similar = check_images_similar(patch, cut_frame, 0, 90, debug=True)
-print(similar)
+def main():
+    parser = argparse.ArgumentParser(
+        description="Benchmark template matching vs direct pixel comparison."
+    )
+    parser.add_argument(
+        "--patch",
+        default="images/image.png",
+        help="Path to the template image to match (default: images/image.png).",
+    )
+    parser.add_argument(
+        "--template-runs",
+        type=int,
+        default=1000,
+        help="Number of matchTemplate benchmark iterations.",
+    )
+    parser.add_argument(
+        "--compare-runs",
+        type=int,
+        default=10000,
+        help="Number of check_images_similar benchmark iterations.",
+    )
+    args = parser.parse_args()
 
-# Start the timer
-start_time = time.time()
+    patch = cv2.imread(args.patch)
+    if patch is None:
+        raise FileNotFoundError(f"Could not load template image: {args.patch}")
 
-# Repeat the function 100 times
-for _ in range(1000):
-    matchTemplate_with_threshold(patch, frame, 0.98)
+    camera = dxcam.create(output_color="BGR")
+    frame = grab_frame(camera)
+    patch_h, patch_w = patch.shape[:2]
+    cut_frame = frame[0:patch_h, 0:patch_w]
 
-# Stop the timer
-end_time = time.time()
+    match_found = matchTemplate_with_threshold(patch, cut_frame, 0.98, debug=True)
+    print(f"matchTemplate_with_threshold: {match_found}")
 
-# Calculate the elapsed time
-elapsed_time = end_time - start_time
+    similar = check_images_similar(patch, cut_frame, 0, 90, debug=True)
+    print(f"check_images_similar: {similar}")
 
-# print framerate
-print(f"Elapsed time: {elapsed_time:.2f} seconds")
-print(f"Frame rate: {1000 / elapsed_time:.2f} frames per second")
+    start_time = time.perf_counter()
+    for _ in range(args.template_runs):
+        matchTemplate_with_threshold(patch, frame, 0.98)
+    elapsed = time.perf_counter() - start_time
+    print(f"matchTemplate elapsed: {elapsed:.2f}s ({args.template_runs / elapsed:.2f} fps)")
 
-# Start the timer
-start_time = time.time()
+    start_time = time.perf_counter()
+    for _ in range(args.compare_runs):
+        check_images_similar(patch, cut_frame, 0, 90)
+    elapsed = time.perf_counter() - start_time
+    print(f"check_images_similar elapsed: {elapsed:.2f}s ({args.compare_runs / elapsed:.2f} fps)")
 
-# Repeat the function 100 times
-for _ in range(10000):
-    check_images_similar(patch, cut_frame, 0, 90)
 
-# Stop the timer
-end_time = time.time()
-
-# Calculate the elapsed time
-elapsed_time = end_time - start_time
-
-# print framerate
-print(f"Elapsed time: {elapsed_time:.2f} seconds")
-print(f"Frame rate: {10000 / elapsed_time:.2f} frames per second")
+if __name__ == "__main__":
+    main()

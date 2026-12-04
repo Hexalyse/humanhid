@@ -1,23 +1,28 @@
-import pyWinhook as pyHook
 import pythoncom
+import pyWinhook as pyHook
 
-def OnKeyboardEvent(event):
-    # 0x10 is the flag for LLKHF_INJECTED indicating the event was injected.
-    if event.Injected:
-        print("Injected input detected")
-    else:
-        print("Real input detected")
 
-    # Return True to pass the event to other handlers
+def on_input_event(event):
+    # Checks LLKHF_INJECTED / LLMHF_INJECTED on low-level Windows hooks
+    kind = "Injected" if event.Injected else "Real"
+    print(f"{kind} input detected ({event.MessageName})")
     return True
 
-# Create a hook manager
-hm = pyHook.HookManager()
-# Watch for all keyboard events
-hm.KeyDown = OnKeyboardEvent
-hm.MouseLeftDown = OnKeyboardEvent
-# Set the hook
-hm.HookKeyboard()
-hm.HookMouse()
-# Wait forever
-pythoncom.PumpMessages()
+
+def main():
+    hm = pyHook.HookManager()
+    hm.KeyDown = on_input_event
+    hm.MouseLeftDown = on_input_event
+    hm.HookKeyboard()
+    hm.HookMouse()
+    try:
+        pythoncom.PumpMessages()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        hm.UnhookKeyboard()
+        hm.UnhookMouse()
+
+
+if __name__ == "__main__":
+    main()
