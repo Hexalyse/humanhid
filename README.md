@@ -34,9 +34,9 @@ Key design choices:
 | `driver/install_vm.ps1` | Imports dev test cert, installs service, and registers `UpperFilters` in a test VM |
 | `driver/uninstall_vm.ps1` | Removes `UpperFilters` entries and deletes the service |
 | `kinput.py` | Zero-dependency Python `ctypes` client with Interception-compatible low-level & high-level API |
+| `automator.py` | High-level library (`MouseMover` powered by [ABCurves](https://github.com/optima-manent/ABCurves) using relative reports, `ScreenVision` for `dxcam`/OpenCV matching, and `Automator` facade) |
 | `scripts/dump_events.py` | `pyWinhook` listener to inspect `LLKHF_INJECTED` / `LLMHF_INJECTED` on low-level hooks |
-| `scripts/utils.py` | Optional `dxcam`/OpenCV screen-capture & smooth/Bezier cursor movement helpers |
-| `requirements.txt` | Optional Python dependencies for `scripts/` (`kinput.py` itself uses only the standard library) |
+| `requirements.txt` | Optional Python dependencies for `automator.py` and `scripts/` (`kinput.py` itself uses only the standard library) |
 
 ## Building the Driver
 
@@ -101,15 +101,30 @@ with kinput.Context() as ctx:
         ctx.send(device, stroke)
 ```
 
-### High-level helpers
-```python
-import kinput
-from scripts.utils import smooth_move_to, organic_move_to
+### High-level `Automator` & humanized relative mouse movement (`automator.py`)
 
+Install optional dependencies (requires Python 3.11+):
+```powershell
+pip install -r requirements.txt
+```
+
+```python
+import cv2
+from automator import Automator, MouseMover
+import kinput
+
+# Move using ABCurves ContinuousPlanner + 1 kHz relative mouse reports
+with Automator() as bot:
+    bot.move_to(640, 400)                # Closed-loop relative movement to screen (x, y)
+    bot.move_by(120, -45)                # Open-loop relative displacement (e.g., 3D camera)
+    bot.click(640, 400)                  # Humanized move + randomized click hold
+
+    patch = cv2.imread("button.png")
+    bot.click_template(patch, threshold=0.95, jitter_px=3)
+
+# Optional: record a 256-sample real mouse profile for ABCurves ContinuousPipeline
 with kinput.Context() as ctx:
-    ctx.auto_capture_devices()
-    ctx.press(0x30)                      # Press & release 'B'
-    ctx.move_relative(50, 25)            # Relative mouse delta
-    smooth_move_to(500, 400, 250, ctx=ctx)
-    organic_move_to(700, 300, 300, ctx=ctx)
+    profile = MouseMover.record_profile(ctx, samples=256)
+    mover = MouseMover(ctx, profile=profile)
+    mover.move_to(800, 500)
 ```

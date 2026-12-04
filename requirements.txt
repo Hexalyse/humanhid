@@ -1,5 +1,6 @@
+abcurves @ git+https://github.com/optima-manent/ABCurves.git
 dxcam==0.0.5
-numpy==1.26.4
-opencv-python==4.9.0.80
-pywin32==306
+numpy>=1.26
+opencv-python>=4.9
+pywin32>=306
 pyWinhook==1.6.2
