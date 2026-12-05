@@ -35,6 +35,7 @@ Key design choices:
 | `driver/uninstall_vm.ps1` | Removes `UpperFilters` entries and deletes the service |
 | `kinput.py` | Zero-dependency Python `ctypes` client with Interception-compatible low-level & high-level API |
 | `automator.py` | High-level library (`MouseMover` powered by [ABCurves](https://github.com/optima-manent/ABCurves) using relative reports, `ScreenVision` for `dxcam`/OpenCV matching, and `Automator` facade) |
+| `scripts/record_profile.py` | CLI tool to prerecord a reusable 256 ms hardware mouse profile (`.npz`) for ABCurves's Renderer |
 | `scripts/dump_events.py` | `pyWinhook` listener to inspect `LLKHF_INJECTED` / `LLMHF_INJECTED` on low-level hooks |
 | `requirements.txt` | Optional Python dependencies for `automator.py` and `scripts/` (`kinput.py` itself uses only the standard library) |
 
@@ -101,6 +102,23 @@ with kinput.Context() as ctx:
         ctx.send(device, stroke)
 ```
 
+### Prerecording a mouse profile for ABCurves's full Renderer (`ContinuousPipeline`)
+
+ABCurves's native Renderer only needs **256 ms** of genuine 1 kHz-binned mouse reports (including idle `[0, 0]` ticks so it learns your mouse's polling rate and micro-rhythm). Record it once (~2 seconds of normal mouse movement, no Admin or driver needed) and save it to `.npz`:
+
+```powershell
+python scripts/record_profile.py --out mouse_profile.npz
+```
+
+Then pass the saved file directly to `Automator` or `MouseMover`:
+
+```python
+from automator import Automator
+
+with Automator(profile="mouse_profile.npz") as bot:
+    bot.move_to(640, 400)
+```
+
 ### High-level `Automator` & humanized relative mouse movement (`automator.py`)
 
 Install optional dependencies (requires Python 3.11+):
@@ -110,21 +128,15 @@ pip install -r requirements.txt
 
 ```python
 import cv2
-from automator import Automator, MouseMover
-import kinput
+from automator import Automator
 
-# Move using ABCurves ContinuousPlanner + 1 kHz relative mouse reports
-with Automator() as bot:
+# Works out of the box with ContinuousPlanner, or pass profile="mouse_profile.npz"
+# to enable ABCurves's full hardware-textured ContinuousPipeline Renderer.
+with Automator(profile="mouse_profile.npz") as bot:
     bot.move_to(640, 400)                # Closed-loop relative movement to screen (x, y)
     bot.move_by(120, -45)                # Open-loop relative displacement (e.g., 3D camera)
     bot.click(640, 400)                  # Humanized move + randomized click hold
 
     patch = cv2.imread("button.png")
     bot.click_template(patch, threshold=0.95, jitter_px=3)
-
-# Optional: record a 256-sample real mouse profile for ABCurves ContinuousPipeline
-with kinput.Context() as ctx:
-    profile = MouseMover.record_profile(ctx, samples=256)
-    mover = MouseMover(ctx, profile=profile)
-    mover.move_to(800, 500)
 ```

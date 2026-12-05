@@ -88,6 +88,348 @@ def _resolve_abcurves_model_dir(abcurves_mod, model_dir: Optional[Union[str, Pat
     return None
 
 
+# --- Windows Raw Input (WM_INPUT) & 1 ms profile recording helpers ---
+
+_WM_INPUT = 0x00FF
+_RIM_TYPEMOUSE = 0
+_RID_INPUT = 0x10000003
+_RIDEV_INPUTSINK = 0x00000100
+_RIDEV_REMOVE = 0x00000001
+_MOUSE_MOVE_ABSOLUTE = 0x0001
+_HWND_MESSAGE = ctypes.c_void_p(-3)
+_PM_REMOVE = 0x0001
+
+
+class _RAWINPUTDEVICE(ctypes.Structure):
+    _fields_ = [
+        ("usUsagePage", ctypes.c_uint16),
+        ("usUsage", ctypes.c_uint16),
+        ("dwFlags", ctypes.c_uint32),
+        ("hwndTarget", ctypes.c_void_p),
+    ]
+
+
+class _RAWINPUTHEADER(ctypes.Structure):
+    _fields_ = [
+        ("dwType", ctypes.c_uint32),
+        ("dwSize", ctypes.c_uint32),
+        ("hDevice", ctypes.c_void_p),
+        ("wParam", ctypes.c_size_t),
+    ]
+
+
+class _RAWMOUSE(ctypes.Structure):
+    _fields_ = [
+        ("usFlags", ctypes.c_uint16),
+        ("_pad", ctypes.c_uint16),
+        ("ulButtons", ctypes.c_uint32),
+        ("ulRawButtons", ctypes.c_uint32),
+        ("lLastX", ctypes.c_int32),
+        ("lLastY", ctypes.c_int32),
+        ("ulExtraInformation", ctypes.c_uint32),
+    ]
+
+
+class _RAWINPUT_MOUSE(ctypes.Structure):
+    _fields_ = [
+        ("header", _RAWINPUTHEADER),
+        ("mouse", _RAWMOUSE),
+    ]
+
+
+def _bin_and_select_window(
+    events: Sequence[Tuple[float, int, int]],
+    samples: int = 256,
+):
+    """Bin timestamped (perf_s, dx, dy) deltas into 1 ms ticks and pick the best active window."""
+    import numpy as np
+
+    if not events:
+        raise RuntimeError("No relative mouse movement events were captured.")
+
+    t0 = events[0][0]
+    t_end = events[-1][0]
+    total_ms = max(samples, int(math.ceil((t_end - t0) * 1000.0)) + 1)
+
+    grid = np.zeros((total_ms, 2), dtype=np.int64)
+    for ts, dx, dy in events:
+        idx = int((ts - t0) * 1000.0)
+        if 0 <= idx < total_ms:
+            grid[idx, 0] += dx
+            grid[idx, 1] += dy
+
+    active = ((grid[:, 0] != 0) | (grid[:, 1] != 0)).astype(np.int32)
+    if total_ms == samples:
+        best_start = 0
+    else:
+        # Sliding window sum of active ticks; pick the densest 256 ms stretch
+        cumsum = np.concatenate(([0], np.cumsum(active)))
+        window_counts = cumsum[samples:] - cumsum[:-samples]
+        best_start = int(np.argmax(window_counts))
+
+    window = np.clip(grid[best_start : best_start + samples], -32768, 32767).astype(np.int16)
+    return np.ascontiguousarray(window)
+
+
+def _capture_raw_input_events(
+    duration_s: float,
+    wait_for_motion_s: float,
+) -> List[Tuple[float, int, int]]:
+    """Capture genuine relative mouse reports in user mode via Windows WM_INPUT."""
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    WNDPROC = ctypes.WINFUNCTYPE(
+        ctypes.c_ssize_t,
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+    )
+
+    class _WNDCLASSEXW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.UINT),
+            ("style", wintypes.UINT),
+            ("lpfnWndProc", WNDPROC),
+            ("cbClsExtra", ctypes.c_int),
+            ("cbWndExtra", ctypes.c_int),
+            ("hInstance", wintypes.HINSTANCE),
+            ("hIcon", wintypes.HICON),
+            ("hCursor", wintypes.HANDLE),
+            ("hbrBackground", wintypes.HBRUSH),
+            ("lpszMenuName", wintypes.LPCWSTR),
+            ("lpszClassName", wintypes.LPCWSTR),
+            ("hIconSm", wintypes.HICON),
+        ]
+
+    kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+    user32.RegisterClassExW.argtypes = [ctypes.POINTER(_WNDCLASSEXW)]
+    user32.RegisterClassExW.restype = wintypes.ATOM
+    user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
+    user32.UnregisterClassW.restype = wintypes.BOOL
+    user32.CreateWindowExW.argtypes = [
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+    ]
+    user32.CreateWindowExW.restype = wintypes.HWND
+    user32.DestroyWindow.argtypes = [wintypes.HWND]
+    user32.DestroyWindow.restype = wintypes.BOOL
+    user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.DefWindowProcW.restype = ctypes.c_ssize_t
+    user32.RegisterRawInputDevices.argtypes = [
+        ctypes.POINTER(_RAWINPUTDEVICE), wintypes.UINT, wintypes.UINT
+    ]
+    user32.RegisterRawInputDevices.restype = wintypes.BOOL
+    user32.GetRawInputData.argtypes = [
+        wintypes.HANDLE, wintypes.UINT, ctypes.c_void_p,
+        ctypes.POINTER(wintypes.UINT), wintypes.UINT,
+    ]
+    user32.GetRawInputData.restype = wintypes.UINT
+    user32.PeekMessageW.argtypes = [
+        ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT
+    ]
+    user32.PeekMessageW.restype = wintypes.BOOL
+    user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.DispatchMessageW.restype = ctypes.c_ssize_t
+
+    events: List[Tuple[float, int, int]] = []
+    first_motion_t: List[Optional[float]] = [None]
+    raw_buf = _RAWINPUT_MOUSE()
+    hdr_size = ctypes.sizeof(_RAWINPUTHEADER)
+
+    def wnd_proc(hwnd, msg, wparam, lparam):
+        if msg == _WM_INPUT:
+            cb = wintypes.UINT(ctypes.sizeof(raw_buf))
+            res = user32.GetRawInputData(
+                ctypes.c_void_p(lparam),
+                _RID_INPUT,
+                ctypes.byref(raw_buf),
+                ctypes.byref(cb),
+                hdr_size,
+            )
+            if res != 0xFFFFFFFF and raw_buf.header.dwType == _RIM_TYPEMOUSE:
+                if not (raw_buf.mouse.usFlags & _MOUSE_MOVE_ABSOLUTE):
+                    dx = int(raw_buf.mouse.lLastX)
+                    dy = int(raw_buf.mouse.lLastY)
+                    if dx != 0 or dy != 0:
+                        now = time.perf_counter()
+                        if first_motion_t[0] is None:
+                            first_motion_t[0] = now
+                        events.append((now, dx, dy))
+            return 0
+        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    proc = WNDPROC(wnd_proc)
+    hinst = kernel32.GetModuleHandleW(None)
+    cls_name = f"KInputRawMouseCapture_{time.perf_counter_ns()}"
+    wc = _WNDCLASSEXW()
+    wc.cbSize = ctypes.sizeof(_WNDCLASSEXW)
+    wc.lpfnWndProc = proc
+    wc.hInstance = hinst
+    wc.lpszClassName = cls_name
+
+    if not user32.RegisterClassExW(ctypes.byref(wc)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    hwnd = None
+    registered = False
+    try:
+        hwnd = user32.CreateWindowExW(
+            0, cls_name, "", 0, 0, 0, 0, 0, _HWND_MESSAGE, None, hinst, None
+        )
+        if not hwnd:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        rid = _RAWINPUTDEVICE(
+            usUsagePage=0x01,
+            usUsage=0x02,
+            dwFlags=_RIDEV_INPUTSINK,
+            hwndTarget=hwnd,
+        )
+        if not user32.RegisterRawInputDevices(
+            ctypes.byref(rid), 1, ctypes.sizeof(_RAWINPUTDEVICE)
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        registered = True
+
+        msg = wintypes.MSG()
+        wait_deadline = time.perf_counter() + wait_for_motion_s
+
+        with _high_res_timer(1):
+            while True:
+                while user32.PeekMessageW(ctypes.byref(msg), hwnd, 0, 0, _PM_REMOVE):
+                    user32.DispatchMessageW(ctypes.byref(msg))
+
+                now = time.perf_counter()
+                if first_motion_t[0] is None:
+                    if now >= wait_deadline:
+                        raise TimeoutError(
+                            f"No mouse movement detected within {wait_for_motion_s:.1f}s."
+                        )
+                else:
+                    if now - first_motion_t[0] >= duration_s:
+                        break
+                time.sleep(0.001)
+    finally:
+        if registered:
+            unreg = _RAWINPUTDEVICE(usUsagePage=0x01, usUsage=0x02, dwFlags=_RIDEV_REMOVE, hwndTarget=None)
+            user32.RegisterRawInputDevices(ctypes.byref(unreg), 1, ctypes.sizeof(_RAWINPUTDEVICE))
+        if hwnd:
+            user32.DestroyWindow(hwnd)
+        user32.UnregisterClassW(cls_name, hinst)
+
+    return events
+
+
+def _capture_kinput_events(
+    ctx: kinput.Context,
+    duration_s: float,
+    wait_for_motion_s: float,
+) -> List[Tuple[float, int, int]]:
+    """Capture genuine relative mouse reports via kinputfilt while forwarding all packets."""
+    events: List[Tuple[float, int, int]] = []
+    first_motion_t: Optional[float] = None
+    wait_deadline = time.perf_counter() + wait_for_motion_s
+
+    ctx.set_filter(kinput.is_mouse, kinput.FilterMouseState.MOVE)
+    try:
+        while True:
+            now = time.perf_counter()
+            if first_motion_t is None:
+                rem = wait_deadline - now
+                if rem <= 0:
+                    raise TimeoutError(
+                        f"No mouse movement detected within {wait_for_motion_s:.1f}s."
+                    )
+            else:
+                rem = (first_motion_t + duration_s) - now
+                if rem <= 0:
+                    break
+
+            res = ctx.wait_receive(timeout_ms=max(10, min(100, int(rem * 1000))))
+            if res is None:
+                continue
+            dev_id, stroke = res
+            ctx.send(dev_id, stroke)
+            if isinstance(stroke, kinput.MouseStroke) and not (
+                stroke.flags & kinput.MouseFlag.MOVE_ABSOLUTE
+            ):
+                if stroke.x != 0 or stroke.y != 0:
+                    ts = time.perf_counter()
+                    if first_motion_t is None:
+                        first_motion_t = ts
+                    events.append((ts, int(stroke.x), int(stroke.y)))
+    finally:
+        ctx.set_filter(kinput.is_mouse, kinput.FilterMouseState.NONE)
+
+    return events
+
+
+def record_mouse_profile(
+    duration_s: float = 2.0,
+    *,
+    ctx: Optional[kinput.Context] = None,
+    wait_for_motion_s: float = 15.0,
+    samples: int = 256,
+):
+    """Record a 1 ms-binned 256-sample hardware mouse profile for ABCurves ContinuousPipeline.
+
+    Returns an `np.ndarray` of shape `(256, 2)`, dtype `int16`, in Windows Y-down counts
+    (matching what `CountTransform(..., y_down=True)` expects).
+    """
+    if duration_s < samples / 1000.0:
+        raise ValueError(f"duration_s must be at least {samples / 1000.0:.3f}s.")
+    if ctx is None:
+        events = _capture_raw_input_events(duration_s=duration_s, wait_for_motion_s=wait_for_motion_s)
+    else:
+        events = _capture_kinput_events(ctx, duration_s=duration_s, wait_for_motion_s=wait_for_motion_s)
+    return _bin_and_select_window(events, samples=samples)
+
+
+def save_profile(
+    path: Union[str, Path],
+    profile,
+    *,
+    radians_per_count: Optional[float] = None,
+) -> Path:
+    """Save a (256, 2) int16 mouse profile to a reusable .npz file."""
+    import numpy as np
+
+    out_path = Path(path)
+    arr = np.asarray(profile, dtype=np.int16)
+    if arr.shape != (256, 2):
+        raise ValueError(f"Expected profile shape (256, 2), got {arr.shape}.")
+    payload = {"profile_hardware": np.ascontiguousarray(arr)}
+    if radians_per_count is not None:
+        payload["radians_per_count"] = np.float64(radians_per_count)
+    np.savez(out_path, **payload)
+    return out_path
+
+
+def load_profile(path: Union[str, Path]) -> Tuple["object", Optional[float]]:
+    """Load a saved mouse profile (.npz or .npy). Returns (profile_int16_256x2, radians_per_count)."""
+    import numpy as np
+
+    p = Path(path)
+    if p.suffix.lower() == ".npy":
+        arr = np.asarray(np.load(p), dtype=np.int16)
+        return arr, None
+
+    with np.load(p) as data:
+        if "profile_hardware" in data:
+            arr = np.asarray(data["profile_hardware"], dtype=np.int16)
+        else:
+            first_key = list(data.keys())[0]
+            arr = np.asarray(data[first_key], dtype=np.int16)
+        rpc = float(data["radians_per_count"]) if "radians_per_count" in data else None
+    return arr, rpc
+
+
 class MouseMover:
     """Humanized relative mouse controller backed by ABCurves and kinput.
 
@@ -133,7 +475,14 @@ class MouseMover:
         if self._uses_pipeline:
             import numpy as np
 
-            profile_arr = np.asarray(profile, dtype=np.int32)
+            if isinstance(profile, (str, Path)):
+                loaded_profile, loaded_rpc = load_profile(profile)
+                profile_arr = loaded_profile
+                if loaded_rpc is not None and radians_per_count == _ABCURVES_COMMON_SCALE:
+                    radians_per_count = loaded_rpc
+            else:
+                profile_arr = np.asarray(profile, dtype=np.int16)
+
             if profile_arr.shape != (256, 2):
                 raise ValueError(
                     f"ABCurves Renderer profile must have shape (256, 2), got {profile_arr.shape}."
@@ -168,7 +517,15 @@ class MouseMover:
 
     def _reset_stream(self, seed: Optional[int] = None) -> None:
         new_seed = seed if seed is not None else random.randint(1, 2**31 - 1)
-        self._stream.reset(initial_xy=(0.0, 0.0), seed=new_seed)
+        if self._uses_pipeline:
+            new_rseed = random.randint(1, 2**31 - 1)
+            self._stream.reset(
+                initial_xy=(0.0, 0.0),
+                seed=new_seed,
+                renderer_seed=new_rseed,
+            )
+        else:
+            self._stream.reset(initial_xy=(0.0, 0.0), seed=new_seed)
         self._stream_time_us = 0
         self._last_xy = (0.0, 0.0)
         self._rem_x = 0.0
@@ -439,42 +796,28 @@ class MouseMover:
 
     @staticmethod
     def record_profile(
-        ctx: kinput.Context,
+        ctx: Optional[kinput.Context] = None,
+        *,
+        duration_s: float = 2.0,
         samples: int = 256,
-        timeout_s: float = 30.0,
+        wait_for_motion_s: float = 15.0,
     ):
-        """Record `samples` (default 256) real relative mouse reports for ABCurves ContinuousPipeline.
+        """Record a genuine 1 ms-binned mouse profile (shape: (256, 2), int16, Windows Y-down).
 
-        All intercepted mouse events are immediately forwarded so normal mouse control continues.
-        Returns a numpy int32 array of shape (samples, 2) in Y-up canonical counts.
+        - If `ctx` is None (default), uses Windows Raw Input (WM_INPUT) in user mode —
+          no driver or Administrator rights required.
+        - If `ctx` is a `kinput.Context`, passively captures via kinputfilt while
+          forwarding all mouse events immediately.
+
+        Move your mouse naturally for ~2 seconds; the cleanest active 256 ms window
+        is automatically selected. Save once with `save_profile()` and reuse forever.
         """
-        import numpy as np
-
-        reports = np.zeros((samples, 2), dtype=np.int32)
-        count = 0
-        deadline = time.monotonic() + timeout_s
-
-        ctx.set_filter(kinput.is_mouse, kinput.FilterMouseState.MOVE)
-        try:
-            while count < samples and time.monotonic() < deadline:
-                rem_ms = max(10, int((deadline - time.monotonic()) * 1000))
-                res = ctx.wait_receive(timeout_ms=rem_ms)
-                if res is None:
-                    continue
-                dev_id, stroke = res
-                ctx.send(dev_id, stroke)
-                if isinstance(stroke, kinput.MouseStroke) and not (
-                    stroke.flags & kinput.MouseFlag.MOVE_ABSOLUTE
-                ):
-                    reports[count, 0] = int(stroke.x)
-                    reports[count, 1] = -int(stroke.y)  # Convert Windows Y-down to Y-up
-                    count += 1
-        finally:
-            ctx.set_filter(kinput.is_mouse, kinput.FilterMouseState.NONE)
-
-        if count < samples:
-            raise TimeoutError(f"Only captured {count}/{samples} mouse reports within {timeout_s}s.")
-        return reports
+        return record_mouse_profile(
+            duration_s=duration_s,
+            ctx=ctx,
+            wait_for_motion_s=wait_for_motion_s,
+            samples=samples,
+        )
 
 
 class ScreenVision:
