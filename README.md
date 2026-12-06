@@ -33,9 +33,12 @@ Key design choices:
 | `driver/build.ps1` | Compiles (`cl.exe`/`link.exe`), stamps INF, runs `inf2cat`, and test-signs `.sys` & `.cat` |
 | `driver/install_vm.ps1` | Imports dev test cert, installs service, and registers `UpperFilters` in a test VM |
 | `driver/uninstall_vm.ps1` | Removes `UpperFilters` entries and deletes the service |
-| `kinput.py` | Zero-dependency Python `ctypes` client with Interception-compatible low-level & high-level API |
-| `automator.py` | High-level library (`MouseMover` powered by [ABCurves](https://github.com/optima-manent/ABCurves) using relative reports, `ScreenVision` for `dxcam`/OpenCV matching, and `Automator` facade) |
+| `kinput.py` | Zero-dependency Python `ctypes` client with Interception-compatible low-level & high-level API, shared `BaseContext`, and `open_context()` backend picker |
+| `interception_backend.py` | `InterceptionContext`: same API on top of [Interception](https://github.com/oblitum/Interception) / [Interception-V2](https://github.com/TitanCSA/Interception-V2) (`interception.dll`) |
+| `humantype.py` | Human-like typing: layout-aware char→scancode mapping, timing model calibrated on 136M real keystrokes, corrected typos |
+| `automator.py` | High-level library (`MouseMover` powered by [ABCurves](https://github.com/optima-manent/ABCurves) using relative reports with randomized landing points, `Typist`, `ScreenVision` for `dxcam`/OpenCV matching, and `Automator` facade) |
 | `scripts/record_profile.py` | CLI tool to prerecord a reusable 256 ms hardware mouse profile (`.npz`) for ABCurves's Renderer |
+| `scripts/typing_stats.py` | Validates the typing model (exact text reproduction + timing stats vs. the 136M-keystrokes study); sends nothing |
 | `scripts/dump_events.py` | `pyWinhook` listener to inspect `LLKHF_INJECTED` / `LLMHF_INJECTED` on low-level hooks |
 | `requirements.txt` | Optional Python dependencies for `automator.py` and `scripts/` (`kinput.py` itself uses only the standard library) |
 
@@ -138,5 +141,83 @@ with Automator(profile="mouse_profile.npz") as bot:
     bot.click(640, 400)                  # Humanized move + randomized click hold
 
     patch = cv2.imread("button.png")
-    bot.click_template(patch, threshold=0.95, jitter_px=3)
+    bot.click_template(patch, threshold=0.95)  # centre-biased random point inside the match
 ```
+
+### Randomized landing points
+
+Humans never land exactly on the pixel they aim at. `move_to()` / `click()` pick the real
+landing point within `spread` px of the target (default `spread_px=10`): a 2D Gaussian
+(sigma = spread / 2.5, typical miss ≈ spread / 2) elongated along the direction of travel and
+truncated at `spread`. Pass `spread=0` for an exact landing. For a known target box,
+`click_rect()` picks a centre-biased point that stays away from the edges.
+
+```python
+with Automator(spread_px=10) as bot:
+    bot.move_to(640, 400)                       # lands within 10 px of (640, 400)
+    bot.click(640, 400, spread=3)               # tighter for a small target
+    bot.click(640, 400, spread=0)               # exact
+    bot.click_rect((600, 380, 680, 420))        # somewhere inside an 80x40 button
+```
+
+### Human-like typing (`humantype.py`)
+
+```python
+with Automator(wpm=110) as bot:
+    bot.type_text("Hello there, see you at 7:45!\n")
+    bot.type_text("fast and exact", wpm=130, errors=False)
+    bot.press("enter")
+    bot.hotkey("ctrl", "shift", "esc")
+```
+
+- **Layout-aware:** characters are mapped to physical scancodes through the focused window's
+  Windows keyboard layout (QWERTY, AZERTY, QWERTZ, AltGr characters, Caps Lock).
+  Characters the layout can't type (e.g. emoji, dead-key compositions) raise `ValueError`.
+- **Timing model** calibrated on the fast-typist group of
+  [Observations on Typing from 136 Million Keystrokes](https://userinterfaces.aalto.fi/136Mkeystrokes/)
+  (Dhakal et al., CHI 2018): shifted log-normal inter-key intervals that depend on the key pair
+  (hand alternation < right hand < left hand < same finger; repeated letters are *slower* for
+  fast typists), word-initiation slowdown, independent ~100 ms key holds so rollover emerges
+  naturally (≈45-60 % of keys, ~30 ms overlap), opposite-hand Shift with realistic lead/lag,
+  pauses after sentences and clauses, slow pace drift, and a persistent per-`typing_seed`
+  bigram "fingerprint" (timing that depends on the key pair is much harder for detectors to
+  separate from real typing than independently drawn delays).
+- **Typos** (substitution with a physically adjacent key, omission, fat-finger insertion,
+  transposition) at fast-typist rates, noticed 0-2 keys later and fixed with Backspace. The final
+  text is always exactly what was asked for. `errors=False` disables them.
+- `wpm` is the realised speed *including* corrections (WPM = (chars − 1) / 5 per minute,
+  first to last keypress). Each call varies by a few percent, like a real typist.
+
+Check the model (nothing is sent to any driver):
+
+```powershell
+python scripts/typing_stats.py --wpm 110 --runs 400
+```
+
+### Choosing a backend (kinputfilt or Interception / Interception-V2)
+
+`InterceptionContext` exposes exactly the same API as `kinput.Context` (same device numbering:
+keyboards 1-10, mice 11-20), so everything above works on either driver.
+
+```python
+import kinput
+from automator import Automator
+
+with Automator(backend="interception", dll_path=r"C:\tools\interception\x64\interception.dll") as bot:
+    bot.click(640, 400)
+
+with kinput.open_context("auto") as ctx:      # kinputfilt first, then Interception
+    print(ctx.backend_name, ctx.list_devices())
+```
+
+`interception.dll` is found via `dll_path`, the `INTERCEPTION_DLL` environment variable,
+the repository folder, the current directory, or `PATH`; its bitness must match Python.
+Note that the public Interception-V2 build is a demo that stops capturing/injecting one hour
+after the first context is created in each Windows boot; injection helpers then raise
+`RuntimeError` instead of failing silently.
+
+### DPI awareness
+
+Importing `kinput` makes the process per-monitor DPI aware, so `GetCursorPos()`, absolute
+moves and `dxcam` captures all use physical pixels on scaled displays. `Context.move_to()`
+(instant absolute move) now maps across the whole virtual desktop (all monitors).

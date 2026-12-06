@@ -2,9 +2,12 @@
 
 Provides:
 - MouseMover: Humanized relative mouse movement powered by ABCurves
-  (https://github.com/optima-manent/ABCurves) with 1 kHz Windows pacing.
+  (https://github.com/optima-manent/ABCurves) with 1 kHz Windows pacing and
+  randomized landing points around the requested target.
+- Typist (from humantype): human-like typing calibrated on 136M real keystrokes.
 - ScreenVision: Stateful dxcam screen capture and OpenCV template/pixel matching.
-- Automator: Context-manager facade combining kinput.Context, MouseMover, and ScreenVision.
+- Automator: Context-manager facade combining an input backend (kinputfilt or
+  Interception / Interception-V2), MouseMover, Typist, and ScreenVision.
 """
 
 from __future__ import annotations
@@ -14,41 +17,87 @@ import math
 import random
 import sys
 import time
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple, Union
 
 import kinput
-
-_winmm = ctypes.WinDLL("winmm")
-_winmm.timeBeginPeriod.argtypes = [ctypes.c_uint]
-_winmm.timeBeginPeriod.restype = ctypes.c_uint
-_winmm.timeEndPeriod.argtypes = [ctypes.c_uint]
-_winmm.timeEndPeriod.restype = ctypes.c_uint
+from humantype import KeyboardLayout, Typist, TypingProfile
 
 # Default scale from ABCurves ContinuousPlanner (1 common angular count in radians)
 _ABCURVES_COMMON_SCALE = 0.0003509487083280618
 
+_high_res_timer = kinput.high_res_timer
+_sleep_until = kinput.sleep_until
 
-@contextmanager
-def _high_res_timer(period_ms: int = 1):
-    """Raise Windows multimedia timer resolution for accurate 1 kHz pacing."""
-    _winmm.timeBeginPeriod(period_ms)
-    try:
-        yield
-    finally:
-        _winmm.timeEndPeriod(period_ms)
+Rect = Tuple[int, int, int, int]
 
 
-def _sleep_until(deadline: float) -> None:
-    """Sleep until perf_counter() reaches deadline with sub-millisecond accuracy."""
-    while True:
-        remaining = deadline - time.perf_counter()
-        if remaining <= 0:
-            return
-        if remaining > 0.002:
-            time.sleep(remaining - 0.0015)
-        # Short spin-wait for the final ~1.5 ms for crisp 1 kHz pacing
+def sample_landing_point(
+    x: float,
+    y: float,
+    spread: float,
+    *,
+    origin: Optional[Tuple[float, float]] = None,
+    aspect: float = 1.4,
+    rng: Optional[random.Random] = None,
+) -> Tuple[int, int]:
+    """Pick where a human would actually land when aiming at (x, y).
+
+    Aimed-movement endpoints scatter as a 2D Gaussian that is elongated along the
+    direction of travel (over/undershoot varies more than sideways error). The sample
+    is truncated to a circle of radius `spread` px, with sigma = spread / 2.5, so the
+    typical miss is about spread / 2 and never more than `spread`.
+    `origin` (usually the current cursor) sets the travel direction; `aspect` is the
+    along/across standard-deviation ratio.
+    """
+    if spread <= 0:
+        return int(round(x)), int(round(y))
+    r = rng or random
+    if origin is not None and math.hypot(x - origin[0], y - origin[1]) > 1.0:
+        ang = math.atan2(y - origin[1], x - origin[0])
+    else:
+        ang = r.uniform(0.0, 2.0 * math.pi)
+    ux, uy = math.cos(ang), math.sin(ang)
+    sigma = spread / 2.5
+    s_along, s_across = sigma * math.sqrt(aspect), sigma / math.sqrt(aspect)
+    for _ in range(64):
+        a = r.gauss(0.0, s_along)
+        c = r.gauss(0.0, s_across)
+        dx, dy = a * ux - c * uy, a * uy + c * ux
+        if dx * dx + dy * dy <= spread * spread:
+            return int(round(x + dx)), int(round(y + dy))
+    return int(round(x)), int(round(y))
+
+
+def sample_point_in_rect(
+    rect: Rect,
+    *,
+    margin_frac: float = 0.12,
+    rng: Optional[random.Random] = None,
+) -> Tuple[int, int]:
+    """Pick a click point inside rect=(left, top, right, bottom), right/bottom exclusive.
+
+    Clicks on a target cluster around its centre (Gaussian, sigma = 1/6 of the size)
+    and stay at least `margin_frac` of the size away from the edges.
+    """
+    left, top, right, bottom = rect
+    w, h = right - left, bottom - top
+    if w <= 0 or h <= 0:
+        raise ValueError(f"Empty rect: {rect}")
+    r = rng or random
+    cx, cy = left + (w - 1) / 2.0, top + (h - 1) / 2.0
+    mx, my = max(0.0, w * margin_frac), max(0.0, h * margin_frac)
+    lo_x, hi_x = left + mx, right - 1 - mx
+    lo_y, hi_y = top + my, bottom - 1 - my
+    if lo_x > hi_x:
+        lo_x = hi_x = cx
+    if lo_y > hi_y:
+        lo_y = hi_y = cy
+    for _ in range(64):
+        px, py = r.gauss(cx, w / 6.0), r.gauss(cy, h / 6.0)
+        if lo_x <= px <= hi_x and lo_y <= py <= hi_y:
+            return int(round(px)), int(round(py))
+    return int(round(cx)), int(round(cy))
 
 
 def _import_abcurves():
@@ -327,11 +376,11 @@ def _capture_raw_input_events(
 
 
 def _capture_kinput_events(
-    ctx: kinput.Context,
+    ctx: kinput.BaseContext,
     duration_s: float,
     wait_for_motion_s: float,
 ) -> List[Tuple[float, int, int]]:
-    """Capture genuine relative mouse reports via kinputfilt while forwarding all packets."""
+    """Capture genuine relative mouse reports via the driver while forwarding all packets."""
     events: List[Tuple[float, int, int]] = []
     first_motion_t: Optional[float] = None
     wait_deadline = time.perf_counter() + wait_for_motion_s
@@ -373,7 +422,7 @@ def _capture_kinput_events(
 def record_mouse_profile(
     duration_s: float = 2.0,
     *,
-    ctx: Optional[kinput.Context] = None,
+    ctx: Optional[kinput.BaseContext] = None,
     wait_for_motion_s: float = 15.0,
     samples: int = 256,
 ):
@@ -443,9 +492,10 @@ class MouseMover:
 
     def __init__(
         self,
-        ctx: kinput.Context,
+        ctx: kinput.BaseContext,
         *,
         device: Optional[int] = None,
+        spread_px: float = 10.0,
         seed: Optional[int] = None,
         renderer_seed: Optional[int] = None,
         profile=None,
@@ -464,6 +514,7 @@ class MouseMover:
             renderer_seed if renderer_seed is not None else random.randint(1, 2**31 - 1)
         )
         self.counts_per_pixel = float(counts_per_pixel)
+        self.spread_px = float(spread_px)
         self.tolerance_px = float(tolerance_px)
         self.max_duration_s = float(max_duration_s)
 
@@ -640,6 +691,7 @@ class MouseMover:
         target_x: int,
         target_y: int,
         *,
+        spread: Optional[float] = None,
         tolerance_px: Optional[float] = None,
         max_duration_s: Optional[float] = None,
         settle_ms: int = 35,
@@ -648,15 +700,23 @@ class MouseMover:
     ) -> Tuple[int, int]:
         """Move cursor to screen coordinates (target_x, target_y) using relative reports only.
 
-        Periodically reconciles the ABCurves target against live GetCursorPos() so the
-        cursor lands accurately even if OS pointer speed/acceleration differs from 1:1.
-        Returns the final cursor (x, y).
+        The actual landing point is randomized within `spread` px of the target
+        (default: `self.spread_px`, 10 px; pass 0 for an exact landing), see
+        `sample_landing_point`. Periodically reconciles the ABCurves target against live
+        GetCursorPos() so the cursor lands accurately even if OS pointer
+        speed/acceleration differs from 1:1. Returns the final cursor (x, y).
         """
         tol = self.tolerance_px if tolerance_px is None else float(tolerance_px)
         max_dur = self.max_duration_s if max_duration_s is None else float(max_duration_s)
         max_ticks = max(1, int(max_dur * 1000))
 
         cur_x, cur_y = kinput.mouse_position()
+        target_x, target_y = sample_landing_point(
+            target_x,
+            target_y,
+            self.spread_px if spread is None else float(spread),
+            origin=(cur_x, cur_y),
+        )
         if math.hypot(target_x - cur_x, target_y - cur_y) <= tol:
             return cur_x, cur_y
 
@@ -779,13 +839,15 @@ class MouseMover:
         y: Optional[int] = None,
         *,
         button: str = "left",
+        spread: Optional[float] = None,
         hold_range: Tuple[float, float] = (0.03, 0.075),
         pre_delay: Tuple[float, float] = (0.01, 0.035),
         post_delay: Tuple[float, float] = (0.0, 0.0),
     ) -> None:
-        """Move with ABCurves (if x, y given) and click with randomized hold duration."""
+        """Move with ABCurves (if x, y given, landing within `spread` px) and click
+        with a randomized hold duration."""
         if x is not None and y is not None:
-            self.move_to(x, y)
+            self.move_to(x, y, spread=spread)
             if pre_delay[1] > 0:
                 time.sleep(random.uniform(*pre_delay))
 
@@ -794,9 +856,18 @@ class MouseMover:
         if post_delay[1] > 0:
             time.sleep(random.uniform(*post_delay))
 
+    def click_rect(self, rect: Rect, *, button: str = "left", **kwargs) -> Tuple[int, int]:
+        """Click somewhere inside rect=(left, top, right, bottom), biased toward its centre.
+
+        Returns the chosen (x, y). Extra kwargs go to `click()`.
+        """
+        x, y = sample_point_in_rect(rect)
+        self.click(x, y, button=button, spread=0, **kwargs)
+        return x, y
+
     @staticmethod
     def record_profile(
-        ctx: Optional[kinput.Context] = None,
+        ctx: Optional[kinput.BaseContext] = None,
         *,
         duration_s: float = 2.0,
         samples: int = 256,
@@ -806,8 +877,8 @@ class MouseMover:
 
         - If `ctx` is None (default), uses Windows Raw Input (WM_INPUT) in user mode —
           no driver or Administrator rights required.
-        - If `ctx` is a `kinput.Context`, passively captures via kinputfilt while
-          forwarding all mouse events immediately.
+        - If `ctx` is a backend context (kinputfilt or Interception), passively captures
+          through the driver while forwarding all mouse events immediately.
 
         Move your mouse naturally for ~2 seconds; the cleanest active 256 ms window
         is automatically selected. Save once with `save_profile()` and reuse forever.
@@ -1051,11 +1122,21 @@ class ScreenVision:
 
 
 class Automator:
-    """All-in-one context manager combining kinput.Context, MouseMover, and ScreenVision."""
+    """All-in-one context manager combining an input backend, MouseMover, Typist and ScreenVision.
+
+    backend: "auto" (kinputfilt, then Interception), "kinput", or "interception"
+    (Interception / Interception-V2 via interception.dll; see `dll_path`).
+    """
 
     def __init__(
         self,
         *,
+        backend: str = "auto",
+        dll_path: Optional[Union[str, Path]] = None,
+        spread_px: float = 10.0,
+        wpm: float = 110.0,
+        typing_profile: Optional[TypingProfile] = None,
+        typing_seed: Optional[int] = None,
         seed: Optional[int] = None,
         profile=None,
         radians_per_count: float = _ABCURVES_COMMON_SCALE,
@@ -1064,10 +1145,11 @@ class Automator:
         prewarm: bool = True,
         model_dir: Optional[Union[str, Path]] = None,
     ):
-        self.ctx = kinput.Context()
+        self.ctx = kinput.open_context(backend, dll_path=dll_path)
         self.ctx.auto_capture_devices(keyboard=True, mouse=True)
         self.mouse = MouseMover(
             self.ctx,
+            spread_px=spread_px,
             seed=seed,
             profile=profile,
             radians_per_count=radians_per_count,
@@ -1075,6 +1157,7 @@ class Automator:
             prewarm=prewarm,
             model_dir=model_dir,
         )
+        self.keyboard = Typist(self.ctx, profile=typing_profile, wpm=wpm, seed=typing_seed)
         self.vision = ScreenVision(output_color=output_color)
 
     def close(self) -> None:
@@ -1095,8 +1178,27 @@ class Automator:
     def click(self, x: Optional[int] = None, y: Optional[int] = None, **kwargs) -> None:
         self.mouse.click(x, y, **kwargs)
 
-    def press(self, scancode: int, extended: bool = False, hold_s: float = 0.03) -> None:
-        self.ctx.press(scancode, extended=extended, hold_s=hold_s)
+    def click_rect(self, rect: Rect, **kwargs) -> Tuple[int, int]:
+        return self.mouse.click_rect(rect, **kwargs)
+
+    def type_text(
+        self,
+        text: str,
+        *,
+        wpm: Optional[float] = None,
+        errors: bool = True,
+        layout: Optional[KeyboardLayout] = None,
+    ) -> None:
+        """Type text into the focused window with human timing (and corrected typos)."""
+        self.keyboard.type_text(text, wpm=wpm, errors=errors, layout=layout)
+
+    def press(self, key: Union[str, int, Tuple[int, bool]], *, hold_ms: Optional[float] = None) -> None:
+        """Press one key: a name ("enter", "f5"), a character, a scancode or (scancode, e0)."""
+        self.keyboard.press(key, hold_ms=hold_ms)
+
+    def hotkey(self, *keys: Union[str, int, Tuple[int, bool]]) -> None:
+        """Press a chord such as hotkey("ctrl", "shift", "esc")."""
+        self.keyboard.hotkey(*keys)
 
     def find(self, patch, threshold: float = 0.95, **kwargs) -> Optional[Tuple[int, int]]:
         return self.vision.match_template(patch, threshold=threshold, **kwargs)
@@ -1107,14 +1209,11 @@ class Automator:
         *,
         threshold: float = 0.95,
         button: str = "left",
-        jitter_px: int = 0,
     ) -> bool:
+        """Find `patch` on screen and click a centre-biased random point inside the match."""
         loc = self.vision.match_template(patch, threshold=threshold)
         if loc is None:
             return False
-        cx, cy = self.vision.center_of(loc, patch)
-        if jitter_px > 0:
-            cx += random.randint(-jitter_px, jitter_px)
-            cy += random.randint(-jitter_px, jitter_px)
-        self.mouse.click(int(round(cx)), int(round(cy)), button=button)
+        patch_h, patch_w = patch.shape[:2]
+        self.mouse.click_rect((loc[0], loc[1], loc[0] + patch_w, loc[1] + patch_h), button=button)
         return True

@@ -2,16 +2,25 @@
 
 Exposes an Interception-compatible low-level API (Context, set_filter, wait,
 receive, send, get_hardware_id) plus high-level input helpers.
+
+`BaseContext` holds the backend-independent helpers. `Context` talks to
+kinputfilt; `interception_backend.InterceptionContext` talks to the
+Interception / Interception-V2 driver through interception.dll. Use
+`open_context(backend=...)` to pick one.
+
+Importing this module makes the process per-monitor DPI aware so that
+GetCursorPos(), absolute moves and screen captures all use physical pixels.
 """
 
 from __future__ import annotations
 
 import ctypes
+from contextlib import contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass
 from enum import IntFlag
 import time
-from typing import Callable, Optional, Sequence, Tuple, Union
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 KIF_WIN32_PATH = r"\\.\KInputFilt"
 
@@ -37,8 +46,10 @@ _WAIT_OBJECT_0 = 0x00000000
 _WAIT_TIMEOUT = 0x00000102
 _INFINITE = 0xFFFFFFFF
 
-_SM_CXSCREEN = 0
-_SM_CYSCREEN = 1
+_SM_XVIRTUALSCREEN = 76
+_SM_YVIRTUALSCREEN = 77
+_SM_CXVIRTUALSCREEN = 78
+_SM_CYVIRTUALSCREEN = 79
 
 
 def _ctl_code(device_type: int, function: int, method: int = 0, access: int = 0) -> int:
@@ -298,6 +309,73 @@ _user32.GetSystemMetrics.argtypes = [ctypes.c_int]
 _user32.GetSystemMetrics.restype = ctypes.c_int
 
 
+def _enable_dpi_awareness() -> None:
+    """Opt into per-monitor DPI awareness (physical pixel coordinates everywhere).
+
+    Without this, on a scaled display GetCursorPos() returns DPI-virtualized
+    coordinates while dxcam captures physical pixels, so template matches and
+    cursor positions disagree. Must run before any window is created.
+    """
+    try:
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == (HANDLE)-4 (Windows 10 1703+)
+        fn = _user32.SetProcessDpiAwarenessContext
+        fn.argtypes = [ctypes.c_void_p]
+        fn.restype = wintypes.BOOL
+        if fn(ctypes.c_void_p(-4)):
+            return
+    except AttributeError:
+        pass
+    try:
+        if ctypes.WinDLL("shcore").SetProcessDpiAwareness(2) == 0:  # PROCESS_PER_MONITOR_DPI_AWARE
+            return
+    except (OSError, AttributeError):
+        pass
+    try:
+        _user32.SetProcessDPIAware()
+    except AttributeError:
+        pass
+
+
+_enable_dpi_awareness()
+
+_winmm = ctypes.WinDLL("winmm")
+_winmm.timeBeginPeriod.argtypes = [ctypes.c_uint]
+_winmm.timeBeginPeriod.restype = ctypes.c_uint
+_winmm.timeEndPeriod.argtypes = [ctypes.c_uint]
+_winmm.timeEndPeriod.restype = ctypes.c_uint
+
+
+@contextmanager
+def high_res_timer(period_ms: int = 1):
+    """Raise Windows multimedia timer resolution for accurate 1 kHz pacing."""
+    _winmm.timeBeginPeriod(period_ms)
+    try:
+        yield
+    finally:
+        _winmm.timeEndPeriod(period_ms)
+
+
+def sleep_until(deadline: float) -> None:
+    """Sleep until perf_counter() reaches deadline with sub-millisecond accuracy."""
+    while True:
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            return
+        if remaining > 0.002:
+            time.sleep(remaining - 0.0015)
+        # Short spin-wait for the final ~1.5 ms
+
+
+def virtual_screen_rect() -> Tuple[int, int, int, int]:
+    """Return (left, top, width, height) of the virtual desktop spanning all monitors."""
+    return (
+        _user32.GetSystemMetrics(_SM_XVIRTUALSCREEN),
+        _user32.GetSystemMetrics(_SM_YVIRTUALSCREEN),
+        max(1, _user32.GetSystemMetrics(_SM_CXVIRTUALSCREEN)),
+        max(1, _user32.GetSystemMetrics(_SM_CYVIRTUALSCREEN)),
+    )
+
+
 def mouse_position() -> Tuple[int, int]:
     pt = _POINT()
     if not _user32.GetCursorPos(ctypes.byref(pt)):
@@ -305,10 +383,219 @@ def mouse_position() -> Tuple[int, int]:
     return int(pt.x), int(pt.y)
 
 
-class Context:
+class BaseContext:
+    """Backend-independent Interception-style context with high-level input helpers.
+
+    Subclasses implement the low-level primitives: `close`, `list_devices`,
+    `set_filter`, `get_filter`, `reset_filters`, `get_hardware_id`,
+    `wait_receive` and `send`.
+    """
+
+    backend_name = "base"
+
+    def __init__(self) -> None:
+        self._pending: Optional[Tuple[int, Stroke]] = None
+        self.keyboard_device: Optional[int] = None
+        self.mouse_device: Optional[int] = None
+
+    # --- low-level primitives (overridden by backends) ---
+
+    def close(self) -> None:
+        raise NotImplementedError
+
+    def list_devices(self) -> Dict[str, List[int]]:
+        raise NotImplementedError
+
+    def set_filter(
+        self,
+        predicate_or_device: Union[Callable[[int], bool], int],
+        filter_mask: int,
+    ) -> None:
+        raise NotImplementedError
+
+    def get_filter(self, device: int) -> int:
+        raise NotImplementedError
+
+    def reset_filters(self) -> None:
+        raise NotImplementedError
+
+    def get_hardware_id(self, device: int) -> str:
+        raise NotImplementedError
+
+    def wait_receive(self, timeout_ms: Optional[int] = None) -> Optional[Tuple[int, Stroke]]:
+        raise NotImplementedError
+
+    def send(self, device: int, strokes: Union[Stroke, Sequence[Stroke]]) -> int:
+        raise NotImplementedError
+
+    # --- shared plumbing ---
+
+    def __enter__(self) -> "BaseContext":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _as_stroke_list(strokes: Union[Stroke, Sequence[Stroke]]) -> List[Stroke]:
+        return [strokes] if isinstance(strokes, (KeyStroke, MouseStroke)) else list(strokes)
+
+    def wait(self, timeout_ms: Optional[int] = None) -> int:
+        """Interception-compatible wait(): returns device ID (or 0 on timeout)."""
+        if self._pending is not None:
+            return self._pending[0]
+        res = self.wait_receive(timeout_ms=timeout_ms)
+        if res is None:
+            return 0
+        self._pending = res
+        return res[0]
+
+    def receive(self, device: int) -> Optional[Stroke]:
+        """Interception-compatible receive(device): returns the pending stroke."""
+        if self._pending is not None and self._pending[0] == device:
+            _, stroke = self._pending
+            self._pending = None
+            return stroke
+        res = self.wait_receive(timeout_ms=0)
+        if res is not None and res[0] == device:
+            return res[1]
+        return None
+
+    def auto_capture_devices(self, keyboard: bool = True, mouse: bool = True) -> dict:
+        devices = self.list_devices()
+        if keyboard and devices["keyboards"]:
+            self.keyboard_device = devices["keyboards"][0]
+        if mouse and devices["mice"]:
+            self.mouse_device = devices["mice"][0]
+        return devices
+
+    def _send_checked(self, device: int, stroke: Stroke) -> None:
+        if self.send(device, stroke) < 1:
+            raise RuntimeError(
+                f"{self.backend_name}: driver rejected the stroke for device {device} "
+                "(device gone, or Interception-V2 demo period expired?)"
+            )
+
+    # --- high-level convenience helpers ---
+
+    def _resolve_keyboard(self, device: Optional[int]) -> int:
+        dev = device or self.keyboard_device
+        if dev is None:
+            self.auto_capture_devices(keyboard=True, mouse=False)
+            dev = self.keyboard_device
+        if dev is None:
+            raise RuntimeError(f"No keyboard device attached to {self.backend_name}.")
+        return dev
+
+    def _resolve_mouse(self, device: Optional[int]) -> int:
+        dev = device or self.mouse_device
+        if dev is None:
+            self.auto_capture_devices(keyboard=False, mouse=True)
+            dev = self.mouse_device
+        if dev is None:
+            raise RuntimeError(f"No mouse device attached to {self.backend_name}.")
+        return dev
+
+    def key_down(self, scancode: int, extended: bool = False, device: Optional[int] = None) -> None:
+        state = KeyState.DOWN | (KeyState.E0 if extended else 0)
+        self._send_checked(self._resolve_keyboard(device), KeyStroke(code=scancode, state=state))
+
+    def key_up(self, scancode: int, extended: bool = False, device: Optional[int] = None) -> None:
+        state = KeyState.UP | (KeyState.E0 if extended else 0)
+        self._send_checked(self._resolve_keyboard(device), KeyStroke(code=scancode, state=state))
+
+    def press(
+        self,
+        scancode: int,
+        extended: bool = False,
+        hold_s: float = 0.02,
+        device: Optional[int] = None,
+    ) -> None:
+        dev = self._resolve_keyboard(device)
+        self.key_down(scancode, extended=extended, device=dev)
+        if hold_s > 0:
+            time.sleep(hold_s)
+        self.key_up(scancode, extended=extended, device=dev)
+
+    def move_relative(self, dx: int, dy: int, device: Optional[int] = None) -> None:
+        self._send_checked(
+            self._resolve_mouse(device),
+            MouseStroke(flags=MouseFlag.MOVE_RELATIVE, x=int(dx), y=int(dy)),
+        )
+
+    def move_to(self, x: int, y: int, device: Optional[int] = None) -> None:
+        """Instant absolute move to virtual-desktop pixel (x, y) (works across monitors)."""
+        left, top, width, height = virtual_screen_rect()
+        norm_x = int(round(((x - left) * 65535) / max(1, width - 1)))
+        norm_y = int(round(((y - top) * 65535) / max(1, height - 1)))
+        self._send_checked(
+            self._resolve_mouse(device),
+            MouseStroke(
+                flags=MouseFlag.MOVE_ABSOLUTE | MouseFlag.VIRTUAL_DESKTOP,
+                x=max(0, min(65535, norm_x)),
+                y=max(0, min(65535, norm_y)),
+            ),
+        )
+
+    _BUTTONS = {
+        "left": (MouseState.LEFT_BUTTON_DOWN, MouseState.LEFT_BUTTON_UP),
+        "right": (MouseState.RIGHT_BUTTON_DOWN, MouseState.RIGHT_BUTTON_UP),
+        "middle": (MouseState.MIDDLE_BUTTON_DOWN, MouseState.MIDDLE_BUTTON_UP),
+        "x1": (MouseState.BUTTON_4_DOWN, MouseState.BUTTON_4_UP),
+        "x2": (MouseState.BUTTON_5_DOWN, MouseState.BUTTON_5_UP),
+    }
+
+    def button_down(self, button: str = "left", device: Optional[int] = None) -> None:
+        if button not in self._BUTTONS:
+            raise ValueError(f"Unsupported button: {button!r}")
+        self._send_checked(self._resolve_mouse(device), MouseStroke(state=self._BUTTONS[button][0]))
+
+    def button_up(self, button: str = "left", device: Optional[int] = None) -> None:
+        if button not in self._BUTTONS:
+            raise ValueError(f"Unsupported button: {button!r}")
+        self._send_checked(self._resolve_mouse(device), MouseStroke(state=self._BUTTONS[button][1]))
+
+    def click(
+        self,
+        x: Optional[int] = None,
+        y: Optional[int] = None,
+        button: str = "left",
+        hold_s: float = 0.02,
+        device: Optional[int] = None,
+    ) -> None:
+        if button not in self._BUTTONS:
+            raise ValueError(f"Unsupported button: {button!r}")
+        dev = self._resolve_mouse(device)
+        if x is not None and y is not None:
+            self.move_to(x, y, device=dev)
+        self.button_down(button, device=dev)
+        if hold_s > 0:
+            time.sleep(hold_s)
+        self.button_up(button, device=dev)
+
+    def scroll(self, notches: int = 1, horizontal: bool = False, device: Optional[int] = None) -> None:
+        """Send a single wheel report of `notches` * 120 (positive = up / right)."""
+        state = MouseState.HWHEEL if horizontal else MouseState.WHEEL
+        self._send_checked(
+            self._resolve_mouse(device),
+            MouseStroke(state=state, rolling=int(notches) * 120),
+        )
+
+
+class Context(BaseContext):
     """Handle to the KInputFilt kernel driver (Interception-style context)."""
 
+    backend_name = "kinputfilt"
+
     def __init__(self, device_path: str = KIF_WIN32_PATH):
+        super().__init__()
+        self._handle = None
         handle = _kernel32.CreateFileW(
             device_path,
             _GENERIC_READ | _GENERIC_WRITE,
@@ -325,9 +612,6 @@ class Context:
                 f"Failed to open {device_path} (is kinputfilt installed and running as Administrator?)",
             )
         self._handle = handle
-        self._pending: Optional[Tuple[int, Stroke]] = None
-        self.keyboard_device: Optional[int] = None
-        self.mouse_device: Optional[int] = None
 
     def close(self) -> None:
         if self._handle:
@@ -336,15 +620,6 @@ class Context:
 
     def __enter__(self) -> "Context":
         return self
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        self.close()
-
-    def __del__(self) -> None:
-        try:
-            self.close()
-        except Exception:
-            pass
 
     def _ioctl(
         self,
@@ -426,20 +701,12 @@ class Context:
         minor = out.Version & 0xFFFF
         return major, minor, int(out.MaxKeyboards), int(out.MaxMice)
 
-    def list_devices(self) -> dict:
+    def list_devices(self) -> Dict[str, List[int]]:
         out = _DeviceList()
         self._ioctl(IOCTL_KIF_LIST_DEVICES, out_buf=out)
         keyboards = [i + 1 for i in range(KIF_MAX_KEYBOARDS) if (out.KeyboardMask & (1 << i))]
         mice = [KIF_MAX_KEYBOARDS + i + 1 for i in range(KIF_MAX_MICE) if (out.MouseMask & (1 << i))]
         return {"keyboards": keyboards, "mice": mice}
-
-    def auto_capture_devices(self, keyboard: bool = True, mouse: bool = True) -> dict:
-        devices = self.list_devices()
-        if keyboard and devices["keyboards"]:
-            self.keyboard_device = devices["keyboards"][0]
-        if mouse and devices["mice"]:
-            self.mouse_device = devices["mice"][0]
-        return devices
 
     def set_filter(
         self,
@@ -500,30 +767,9 @@ class Context:
             )
         return dev_id, stroke
 
-    def wait(self, timeout_ms: Optional[int] = None) -> int:
-        """Interception-compatible wait(): returns device ID (or 0 on timeout)."""
-        if self._pending is not None:
-            return self._pending[0]
-        res = self.wait_receive(timeout_ms=timeout_ms)
-        if res is None:
-            return 0
-        self._pending = res
-        return res[0]
-
-    def receive(self, device: int) -> Optional[Stroke]:
-        """Interception-compatible receive(device): returns the pending stroke."""
-        if self._pending is not None and self._pending[0] == device:
-            _, stroke = self._pending
-            self._pending = None
-            return stroke
-        res = self.wait_receive(timeout_ms=0)
-        if res is not None and res[0] == device:
-            return res[1]
-        return None
-
     def send(self, device: int, strokes: Union[Stroke, Sequence[Stroke]]) -> int:
         """Inject one or more KeyStroke / MouseStroke packets into a device slot."""
-        items = [strokes] if isinstance(strokes, (KeyStroke, MouseStroke)) else list(strokes)
+        items = self._as_stroke_list(strokes)
         sent = 0
         for s in items:
             pkt = _StrokePacketC()
@@ -548,83 +794,40 @@ class Context:
             sent += 1
         return sent
 
-    # --- High-level convenience helpers ---
 
-    def _resolve_keyboard(self, device: Optional[int]) -> int:
-        dev = device or self.keyboard_device
-        if dev is None:
-            self.auto_capture_devices(keyboard=True, mouse=False)
-            dev = self.keyboard_device
-        if dev is None:
-            raise RuntimeError("No keyboard device attached to kinputfilt.")
-        return dev
+BACKENDS = ("auto", "kinput", "interception")
 
-    def _resolve_mouse(self, device: Optional[int]) -> int:
-        dev = device or self.mouse_device
-        if dev is None:
-            self.auto_capture_devices(keyboard=False, mouse=True)
-            dev = self.mouse_device
-        if dev is None:
-            raise RuntimeError("No mouse device attached to kinputfilt.")
-        return dev
 
-    def key_down(self, scancode: int, extended: bool = False, device: Optional[int] = None) -> None:
-        state = KeyState.DOWN | (KeyState.E0 if extended else 0)
-        self.send(self._resolve_keyboard(device), KeyStroke(code=scancode, state=state))
+def open_context(
+    backend: str = "auto",
+    *,
+    device_path: str = KIF_WIN32_PATH,
+    dll_path: Optional[str] = None,
+) -> BaseContext:
+    """Open an input backend.
 
-    def key_up(self, scancode: int, extended: bool = False, device: Optional[int] = None) -> None:
-        state = KeyState.UP | (KeyState.E0 if extended else 0)
-        self.send(self._resolve_keyboard(device), KeyStroke(code=scancode, state=state))
+    - "kinput": the kinputfilt driver from this repository (\\\\.\\KInputFilt).
+    - "interception": Interception or Interception-V2 through interception.dll.
+    - "auto": try kinputfilt first, then Interception.
+    """
+    if backend not in BACKENDS:
+        raise ValueError(f"backend must be one of {BACKENDS}, got {backend!r}")
+    if backend == "kinput":
+        return Context(device_path)
+    if backend == "interception":
+        from interception_backend import InterceptionContext
 
-    def press(
-        self,
-        scancode: int,
-        extended: bool = False,
-        hold_s: float = 0.02,
-        device: Optional[int] = None,
-    ) -> None:
-        dev = self._resolve_keyboard(device)
-        self.key_down(scancode, extended=extended, device=dev)
-        if hold_s > 0:
-            time.sleep(hold_s)
-        self.key_up(scancode, extended=extended, device=dev)
+        return InterceptionContext(dll_path=dll_path)
 
-    def move_relative(self, dx: int, dy: int, device: Optional[int] = None) -> None:
-        self.send(
-            self._resolve_mouse(device),
-            MouseStroke(flags=MouseFlag.MOVE_RELATIVE, x=int(dx), y=int(dy)),
-        )
+    errors = []
+    try:
+        return Context(device_path)
+    except OSError as exc:
+        errors.append(f"kinputfilt: {exc}")
+    try:
+        from interception_backend import InterceptionContext
 
-    def move_to(self, x: int, y: int, device: Optional[int] = None) -> None:
-        width = max(1, _user32.GetSystemMetrics(_SM_CXSCREEN))
-        height = max(1, _user32.GetSystemMetrics(_SM_CYSCREEN))
-        norm_x = int(round((x * 65535) / max(1, width - 1)))
-        norm_y = int(round((y * 65535) / max(1, height - 1)))
-        self.send(
-            self._resolve_mouse(device),
-            MouseStroke(flags=MouseFlag.MOVE_ABSOLUTE, x=norm_x, y=norm_y),
-        )
-
-    def click(
-        self,
-        x: Optional[int] = None,
-        y: Optional[int] = None,
-        button: str = "left",
-        hold_s: float = 0.02,
-        device: Optional[int] = None,
-    ) -> None:
-        button_map = {
-            "left": (MouseState.LEFT_BUTTON_DOWN, MouseState.LEFT_BUTTON_UP),
-            "right": (MouseState.RIGHT_BUTTON_DOWN, MouseState.RIGHT_BUTTON_UP),
-            "middle": (MouseState.MIDDLE_BUTTON_DOWN, MouseState.MIDDLE_BUTTON_UP),
-        }
-        if button not in button_map:
-            raise ValueError(f"Unsupported button: {button!r}")
-        dev = self._resolve_mouse(device)
-        if x is not None and y is not None:
-            self.move_to(x, y, device=dev)
-        down_flag, up_flag = button_map[button]
-        self.send(dev, MouseStroke(state=down_flag))
-        if hold_s > 0:
-            time.sleep(hold_s)
-        self.send(dev, MouseStroke(state=up_flag))
+        return InterceptionContext(dll_path=dll_path)
+    except OSError as exc:
+        errors.append(f"interception: {exc}")
+    raise OSError("No input backend available:\n  " + "\n  ".join(errors))
