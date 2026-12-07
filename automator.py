@@ -1124,7 +1124,8 @@ class ScreenVision:
 class Automator:
     """All-in-one context manager combining an input backend, MouseMover, Typist and ScreenVision.
 
-    backend: "auto" (kinputfilt, then Interception), "kinput", or "interception"
+    backend: "auto" (kinputfilt, Interceptor, Interception), "kinput", "interceptor"
+    (TitanCSA Interceptor / Interceptor-Keyboard-Mouse), or "interception"
     (Interception / Interception-V2 via interception.dll; see `dll_path`).
     """
 
@@ -1132,6 +1133,7 @@ class Automator:
         self,
         *,
         backend: str = "auto",
+        device_path: Optional[str] = None,
         dll_path: Optional[Union[str, Path]] = None,
         spread_px: float = 10.0,
         wpm: float = 110.0,
@@ -1145,20 +1147,24 @@ class Automator:
         prewarm: bool = True,
         model_dir: Optional[Union[str, Path]] = None,
     ):
-        self.ctx = kinput.open_context(backend, dll_path=dll_path)
-        self.ctx.auto_capture_devices(keyboard=True, mouse=True)
-        self.mouse = MouseMover(
-            self.ctx,
-            spread_px=spread_px,
-            seed=seed,
-            profile=profile,
-            radians_per_count=radians_per_count,
-            counts_per_pixel=counts_per_pixel,
-            prewarm=prewarm,
-            model_dir=model_dir,
-        )
-        self.keyboard = Typist(self.ctx, profile=typing_profile, wpm=wpm, seed=typing_seed)
-        self.vision = ScreenVision(output_color=output_color)
+        self.ctx = kinput.open_context(backend, device_path=device_path, dll_path=dll_path)
+        try:
+            self.ctx.auto_capture_devices(keyboard=True, mouse=True)
+            self.mouse = MouseMover(
+                self.ctx,
+                spread_px=spread_px,
+                seed=seed,
+                profile=profile,
+                radians_per_count=radians_per_count,
+                counts_per_pixel=counts_per_pixel,
+                prewarm=prewarm,
+                model_dir=model_dir,
+            )
+            self.keyboard = Typist(self.ctx, profile=typing_profile, wpm=wpm, seed=typing_seed)
+            self.vision = ScreenVision(output_color=output_color)
+        except Exception:
+            self.ctx.close()
+            raise
 
     def close(self) -> None:
         self.ctx.close()

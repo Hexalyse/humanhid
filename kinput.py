@@ -479,7 +479,7 @@ class BaseContext:
         if self.send(device, stroke) < 1:
             raise RuntimeError(
                 f"{self.backend_name}: driver rejected the stroke for device {device} "
-                "(device gone, or Interception-V2 demo period expired?)"
+                "(device gone, or demo period expired?)"
             )
 
     # --- high-level convenience helpers ---
@@ -795,25 +795,30 @@ class Context(BaseContext):
         return sent
 
 
-BACKENDS = ("auto", "kinput", "interception")
+BACKENDS = ("auto", "kinput", "interceptor", "interception")
 
 
 def open_context(
     backend: str = "auto",
     *,
-    device_path: str = KIF_WIN32_PATH,
+    device_path: Optional[str] = None,
     dll_path: Optional[str] = None,
 ) -> BaseContext:
     """Open an input backend.
 
     - "kinput": the kinputfilt driver from this repository (\\\\.\\KInputFilt).
+    - "interceptor": TitanCSA Interceptor or Interceptor-Keyboard-Mouse via direct IOCTLs.
     - "interception": Interception or Interception-V2 through interception.dll.
-    - "auto": try kinputfilt first, then Interception.
+    - "auto": try kinputfilt, then Interceptor, then Interception.
     """
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}, got {backend!r}")
     if backend == "kinput":
-        return Context(device_path)
+        return Context(device_path or KIF_WIN32_PATH)
+    if backend == "interceptor":
+        from interceptor_backend import InterceptorContext
+
+        return InterceptorContext(device_path=device_path)
     if backend == "interception":
         from interception_backend import InterceptionContext
 
@@ -821,9 +826,15 @@ def open_context(
 
     errors = []
     try:
-        return Context(device_path)
+        return Context(device_path or KIF_WIN32_PATH)
     except OSError as exc:
         errors.append(f"kinputfilt: {exc}")
+    try:
+        from interceptor_backend import InterceptorContext
+
+        return InterceptorContext(device_path=device_path)
+    except OSError as exc:
+        errors.append(f"interceptor: {exc}")
     try:
         from interception_backend import InterceptionContext
 

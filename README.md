@@ -34,6 +34,7 @@ Key design choices:
 | `driver/install_vm.ps1` | Imports dev test cert, installs service, and registers `UpperFilters` in a test VM |
 | `driver/uninstall_vm.ps1` | Removes `UpperFilters` entries and deletes the service |
 | `kinput.py` | Zero-dependency Python `ctypes` client with Interception-compatible low-level & high-level API, shared `BaseContext`, and `open_context()` backend picker |
+| `interceptor_backend.py` | `InterceptorContext`: zero-DLL Win32 `DeviceIoControl` client for [TitanCSA Interceptor](https://github.com/TitanCSA/Interceptor) and [Interceptor-Keyboard-Mouse](https://github.com/TitanCSA/Interceptor-Keyboard-Mouse) |
 | `interception_backend.py` | `InterceptionContext`: same API on top of [Interception](https://github.com/oblitum/Interception) / [Interception-V2](https://github.com/TitanCSA/Interception-V2) (`interception.dll`) |
 | `humantype.py` | Human-like typing: layout-aware char→scancode mapping, timing model calibrated on 136M real keystrokes, corrected typos |
 | `automator.py` | High-level library (`MouseMover` powered by [ABCurves](https://github.com/optima-manent/ABCurves) using relative reports with randomized landing points, `Typist`, `ScreenVision` for `dxcam`/OpenCV matching, and `Automator` facade) |
@@ -194,27 +195,38 @@ Check the model (nothing is sent to any driver):
 python scripts/typing_stats.py --wpm 110 --runs 400
 ```
 
-### Choosing a backend (kinputfilt or Interception / Interception-V2)
+### Choosing a backend (kinputfilt, Interceptor, or Interception / Interception-V2)
 
-`InterceptionContext` exposes exactly the same API as `kinput.Context` (same device numbering:
-keyboards 1-10, mice 11-20), so everything above works on either driver.
+`InterceptorContext` and `InterceptionContext` expose the same API as `kinput.Context` (same
+device numbering: keyboards 1-10, mice 11-20), so everything above works on any of the drivers.
 
 ```python
 import kinput
 from automator import Automator
 
+# TitanCSA Interceptor / Interceptor-Keyboard-Mouse (no DLL required, talks over DeviceIoControl)
+with Automator(backend="interceptor") as bot:
+    bot.click(640, 400)
+
+# Classic Interception or Interception-V2 (via interception.dll)
 with Automator(backend="interception", dll_path=r"C:\tools\interception\x64\interception.dll") as bot:
     bot.click(640, 400)
 
-with kinput.open_context("auto") as ctx:      # kinputfilt first, then Interception
+with kinput.open_context("auto") as ctx:      # kinputfilt, then Interceptor, then Interception
     print(ctx.backend_name, ctx.list_devices())
 ```
 
-`interception.dll` is found via `dll_path`, the `INTERCEPTION_DLL` environment variable,
-the repository folder, the current directory, or `PATH`; its bitness must match Python.
-Note that the public Interception-V2 build is a demo that stops capturing/injecting one hour
-after the first context is created in each Windows boot; injection helpers then raise
-`RuntimeError` instead of failing silently.
+- **`interceptor`** probes `\\.\Interceptor`, `\\.\InterceptorKeyboardMouse`, and
+  `\\.\InterceptorKeyboardMouseRelease` (or pass `device_path=...`). When no filters are set,
+  it injects via unowned send IOCTLs without holding capture open, so physical input stays in
+  kernel passthrough; calling `set_filter()` acquires capture on demand and `reset_filters()`
+  releases it. Also exposes `ctx.status()`, `ctx.trial_status()`, and `ctx.capabilities()`.
+- **`interception`** locates `interception.dll` via `dll_path`, the `INTERCEPTION_DLL`
+  environment variable, the repository folder, the current directory, or `PATH`; its bitness
+  must match Python.
+- Note that the public TitanCSA demo builds (Interceptor and Interception-V2) stop
+  capturing/injecting one hour after first use in each Windows boot; injection helpers then
+  raise `RuntimeError` instead of failing silently.
 
 ### DPI awareness
 
