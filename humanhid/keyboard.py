@@ -1,4 +1,4 @@
-"""Human-like keyboard typing for the kinput / Interception backends.
+"""Human-like keyboard typing for humanhid backends.
 
 The timing model is calibrated on the fast-typist group (>78 WPM, mean 89.6 WPM)
 of Dhakal et al., "Observations on Typing from 136 Million Keystrokes", CHI 2018
@@ -39,7 +39,7 @@ from ctypes import wintypes
 from dataclasses import dataclass, replace
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-import kinput
+from humanhid.types import BaseContext, high_res_timer, sleep_until
 
 # ---------------------------------------------------------------------------
 # Physical keyboard geometry (PC/AT scancode set 1, ANSI/ISO main block)
@@ -825,11 +825,11 @@ def replay_text(events: Iterable[KeyEvent], tokens_by_key: Dict[Tuple[int, bool,
 
 
 class Typist:
-    """Types text through a kinput / Interception context with human-like timing."""
+    """Types text through any humanhid backend context with human-like timing."""
 
     def __init__(
         self,
-        ctx: "kinput.BaseContext",
+        ctx: BaseContext,
         *,
         profile: Optional[TypingProfile] = None,
         wpm: Optional[float] = None,
@@ -855,11 +855,11 @@ class Typist:
         """Send a planned event stream with 1 ms pacing. Releases held keys on any exception."""
         dev = self.ctx._resolve_keyboard(self.device)
         held = set()
-        with kinput.high_res_timer(1):
+        with high_res_timer(1):
             t0 = time.perf_counter()
             try:
                 for ev in events:
-                    kinput.sleep_until(t0 + ev.t_ms / 1000.0)
+                    sleep_until(t0 + ev.t_ms / 1000.0)
                     key = (ev.scancode, ev.e0)
                     if ev.up:
                         self.ctx.key_up(ev.scancode, extended=ev.e0, device=dev)

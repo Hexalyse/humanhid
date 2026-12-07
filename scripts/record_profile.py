@@ -4,7 +4,7 @@ Usage:
     python scripts/record_profile.py --out mouse_profile.npz
 
 Uses Windows Raw Input (WM_INPUT) by default — no Administrator privileges or
-driver installation required. Pass --kinput to record through kinputfilt instead.
+driver installation required. Pass --backend to record through a kernel driver instead.
 """
 
 from __future__ import annotations
@@ -13,11 +13,9 @@ import argparse
 from pathlib import Path
 import sys
 
-import numpy as np
-
 # Allow running directly as `python scripts/record_profile.py` from repo root
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from automator import record_mouse_profile, save_profile
+from humanhid import BACKENDS, open_context, record_mouse_profile, save_profile
 
 
 def main() -> None:
@@ -42,21 +40,21 @@ def main() -> None:
         help="Max seconds to wait for initial mouse movement (default: 15.0).",
     )
     parser.add_argument(
-        "--kinput",
-        action="store_true",
-        help="Capture via kinputfilt driver instead of Windows Raw Input (requires Admin).",
+        "--backend",
+        choices=BACKENDS,
+        default=None,
+        help="Capture via an input backend instead of Windows Raw Input (requires Admin).",
     )
     args = parser.parse_args()
+    import numpy as np
 
     print(
         f"Move your mouse naturally (e.g. smooth sweeps / circles) for ~{args.duration:.1f}s.\n"
         f"Recording starts automatically on your first movement..."
     )
 
-    if args.kinput:
-        import kinput
-
-        with kinput.Context() as ctx:
+    if args.backend:
+        with open_context(args.backend) as ctx:
             profile = record_mouse_profile(
                 duration_s=args.duration,
                 ctx=ctx,
@@ -78,7 +76,7 @@ def main() -> None:
     print(f"  Shape          : {profile.shape} ({profile.dtype})")
     print(f"  Active 1ms bins: {active}/256 (~{est_hz} Hz effective rate)")
     print(f"  Net delta      : dx={total_dx}, dy={total_dy}")
-    print(f"\nUse with Automator:\n  with Automator(profile={str(out_path)!r}) as bot:")
+    print(f"\nUse with Automator:\n  from humanhid import Automator\n  with Automator(profile={str(out_path)!r}) as bot:")
 
 
 if __name__ == "__main__":

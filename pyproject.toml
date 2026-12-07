@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "humanhid"
+version = "0.2.0"
+description = "Human-like Windows mouse & keyboard automation framework with pluggable kernel/HID backends"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+mouse = [
+    "abcurves @ git+https://github.com/optima-manent/ABCurves.git",
+    "numpy>=1.26",
+]
+vision = [
+    "dxcam==0.0.5",
+    "numpy>=1.26",
+    "opencv-python>=4.9",
+]
+debug = [
+    "pywin32>=306",
+    "pyWinhook==1.6.2",
+]
+all = [
+    "abcurves @ git+https://github.com/optima-manent/ABCurves.git",
+    "dxcam==0.0.5",
+    "numpy>=1.26",
+    "opencv-python>=4.9",
+]
+
+[tool.setuptools.packages.find]
+include = ["humanhid*"]

@@ -9,12 +9,12 @@ device path:
 - ``\\\\.\\InterceptorKeyboardMouse`` (Interceptor-Keyboard-Mouse demo)
 - ``\\\\.\\InterceptorKeyboardMouseRelease`` (Interceptor-Keyboard-Mouse release)
 
-`InterceptorContext` subclasses `kinput.BaseContext`, exposing the same
+`InterceptorContext` subclasses `humanhid.BaseContext`, exposing the same
 Interception-compatible device numbering (keyboards 1-10, mice 11-20) and
 high-level helpers:
 
-    import kinput
-    with kinput.open_context("interceptor") as ctx:
+    import humanhid
+    with humanhid.open_context("interceptor") as ctx:
         ctx.move_relative(10, 0)
 
 Key behavior:
@@ -40,7 +40,7 @@ from ctypes import wintypes
 import time
 from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple, Union
 
-from kinput import (
+from humanhid.types import (
     KIF_MAX_DEVICES,
     KIF_MAX_KEYBOARDS,
     KIF_MAX_MICE,

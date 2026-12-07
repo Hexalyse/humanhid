@@ -1,4 +1,4 @@
-"""Validate the humantype typing model against the 136M-keystrokes fast-typist statistics.
+"""Validate the humanhid.keyboard typing model against the 136M-keystrokes fast-typist statistics.
 
 Plans many sentences (nothing is sent to any driver), checks that replaying each event
 stream produces exactly the requested text, and prints timing statistics next to the
@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import humantype as ht  # noqa: E402
+from humanhid import keyboard as ht  # noqa: E402
 
 CORPUS = [
     "The quick brown fox jumps over the lazy dog.",

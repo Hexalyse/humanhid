@@ -4,10 +4,10 @@ Both drivers expose the same C SDK (`interception_create_context`,
 `interception_send`, `interception_wait_with_timeout`, ...), the same device
 numbering (keyboards 1-10, mice 11-20) and the same stroke layouts as
 kinputfilt, so `InterceptionContext` is a drop-in replacement for
-`kinput.Context`:
+`KInputContext`:
 
-    import kinput
-    with kinput.open_context("interception") as ctx:
+    import humanhid
+    with humanhid.open_context("interception") as ctx:
         ctx.move_relative(10, 0)
 
 `interception.dll` is looked up in this order: the `dll_path` argument, the
@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
-from kinput import (
+from humanhid.types import (
     KIF_MAX_DEVICES,
     KIF_MAX_KEYBOARDS,
     BaseContext,
@@ -122,7 +122,7 @@ def _load_dll(dll_path: Optional[Union[str, Path]] = None) -> ctypes.CDLL:
     shown = "\n    ".join(tried[:6] + (["..."] if len(tried) > 6 else []))
     raise OSError(
         f"{DLL_NAME} not found. Pass dll_path=..., set INTERCEPTION_DLL, or copy it next to "
-        f"interception_backend.py. Searched:\n    {shown}"
+        f"humanhid/backends/interception.py. Searched:\n    {shown}"
     )
 
 
@@ -189,7 +189,7 @@ def _from_c(device: int, c: _IStroke) -> Stroke:
 
 
 class InterceptionContext(BaseContext):
-    """Interception / Interception-V2 context with the same API as `kinput.Context`."""
+    """Interception / Interception-V2 context with the same API as `KInputContext`."""
 
     backend_name = "interception"
 
