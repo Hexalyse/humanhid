@@ -8,16 +8,14 @@ version = "0.2.0"
 description = "Human-like Windows mouse & keyboard automation framework with pluggable kernel/HID backends"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = []
-
-[project.optional-dependencies]
-mouse = [
+dependencies = [
     "abcurves @ git+https://github.com/optima-manent/ABCurves.git",
     "numpy>=1.26",
 ]
+
+[project.optional-dependencies]
 vision = [
     "dxcam==0.0.5",
-    "numpy>=1.26",
     "opencv-python>=4.9",
 ]
 debug = [
@@ -25,9 +23,7 @@ debug = [
     "pyWinhook==1.6.2",
 ]
 all = [
-    "abcurves @ git+https://github.com/optima-manent/ABCurves.git",
     "dxcam==0.0.5",
-    "numpy>=1.26",
     "opencv-python>=4.9",
 ]
 

@@ -12,24 +12,23 @@ A **human-like Windows mouse and keyboard automation framework** with pluggable 
   - **`Interception` / `Interception-V2`** (`backend="interception"`) — ctypes client for `interception.dll`.
 - **Humanized 1 kHz mouse movement (`humanhid.mouse`):** Powered by [ABCurves](https://github.com/optima-manent/ABCurves) using relative hardware deltas only, with closed-loop `GetCursorPos()` reconciliation, optional 256 ms prerecorded hardware texture (`ContinuousPipeline`), and 2D Gaussian randomized landing points (`spread_px=10` by default).
 - **Human-like fast typing (`humanhid.keyboard`):** Calibrated on the fast-typist group of [Observations on Typing from 136 Million Keystrokes](https://userinterfaces.aalto.fi/136Mkeystrokes/) (CHI 2018) — layout-aware scancodes (QWERTY/AZERTY/QWERTZ/AltGr), bigram-dependent IKIs, emergent key rollover, opposite-hand Shift, per-seed bigram fingerprint, and realistic corrected typos.
-- **Screen vision (`humanhid.vision`):** Stateful `dxcam` capture + OpenCV template and pixel matching with per-monitor DPI awareness enabled automatically.
-- **Zero-dependency core:** Backends, primitives, and `Typist` use only the Python standard library; mouse trajectories and screen vision are optional extras.
+- **Screen vision (`humanhid.vision`):** Optional stateful `dxcam` capture + OpenCV template and pixel matching with per-monitor DPI awareness enabled automatically.
 
 ## Installation
 
-Core package only (backends, low-level API, and human typing — stdlib only, Python 3.10+):
+Default install (backends, humanized ABCurves mouse movement, and 136M-calibrated typing — Python 3.10+):
 
 ```powershell
 pip install -e .
 ```
 
-With humanized mouse movement (`ABCurves` + `numpy`) and screen vision (`dxcam` + OpenCV):
+With optional screen vision (`dxcam` + OpenCV):
 
 ```powershell
-pip install -e ".[all]"
+pip install -e ".[vision]"
 ```
 
-Optional extras can also be installed individually: `.[mouse]`, `.[vision]`, `.[debug]`.
+Optional extras: `.[vision]`, `.[debug]` (`pywin32` + `pyWinhook`), `.[all]`. *(Note: the low-level backends and `Typist` themselves use only the Python standard library if imported directly without `MouseMover`.)*
 
 ## Quick Start
 
